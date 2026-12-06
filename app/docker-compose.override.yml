@@ -1,0 +1,14 @@
+# Loaded automatically by `docker compose up` in this folder. Local development only:
+# DEBUG gives real tracebacks in the browser, and the two ports below let you reach
+# the containers directly without going through the gateway.
+# Run without it for a production-shaped stack:
+#   docker compose -f docker-compose.yml up -d --build
+services:
+  web:
+    environment:
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
+    ports:
+      - "${WEB_PORT:-8000}:8000"
+  face-service:
+    ports:
+      - "${FACE_SERVICE_PORT:-8001}:8001"

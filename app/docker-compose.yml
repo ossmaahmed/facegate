@@ -1,6 +1,16 @@
+name: facegate
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: postgres:16-alpine
+    restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-facegate}
       POSTGRES_USER: ${POSTGRES_USER:-facegate}
@@ -12,10 +22,13 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+      start_period: 5s
     networks: [data]
 
   face-service:
     build: ./face-service
+    restart: unless-stopped
+    logging: *default-logging
     environment:
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
@@ -23,21 +36,37 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-facegate}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-facegate-local}
       MATCH_THRESHOLD: ${MATCH_THRESHOLD:-0.45}
-      FACE_BACKEND: insightface
+      FACE_BACKEND: ${FACE_BACKEND:-insightface}
     depends_on:
       postgres:
         condition: service_healthy
+    # Loading buffalo_l on CPU takes a while on first start, so the probe gets a
+    # generous grace period instead of being marked unhealthy while it warms up.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 6s
+      retries: 6
+      start_period: 240s
+    deploy:
+      resources:
+        limits:
+          memory: 2g
     networks: [app, data]
 
   web:
     build: ./web
+    restart: unless-stopped
+    logging: *default-logging
     environment:
       DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-dev-secret-change-me}
+      DJANGO_DEBUG: ${DJANGO_DEBUG:-false}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-*}
-      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-http://localhost:8080,http://127.0.0.1:8080}
       TIME_ZONE: ${TIME_ZONE:-Africa/Cairo}
       WORK_START: ${WORK_START:-09:00}
       LATE_GRACE_MINUTES: ${LATE_GRACE_MINUTES:-0}
+      ATTENDANCE_COOLDOWN_SECONDS: ${ATTENDANCE_COOLDOWN_SECONDS:-60}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-local-change-me}
       FACE_SERVICE_URL: http://face-service:8001
@@ -50,16 +79,34 @@ services:
       postgres:
         condition: service_healthy
       face-service:
-        condition: service_started
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 15s
+      timeout: 6s
+      retries: 5
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 512m
     networks: [edge, app, data]
 
   gateway:
     build: ./gateway
+    restart: unless-stopped
+    logging: *default-logging
     ports:
-      - "8080:80"
+      - "${GATEWAY_PORT:-8080}:80"
     depends_on:
-      - web
-      - face-service
+      web:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/nginx-health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     networks: [edge]
 
 volumes:

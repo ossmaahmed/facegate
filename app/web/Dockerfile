@@ -1,13 +1,28 @@
 FROM python:3.11-slim
 
-ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1
 
 WORKDIR /app
+
 COPY requirements.txt .
 RUN pip install -r requirements.txt
 
 COPY . .
-RUN DJANGO_SECRET_KEY=build-only ADMIN_PASSWORD=build-only POSTGRES_USER=build-only POSTGRES_PASSWORD=build-only python manage.py collectstatic --noinput
+
+# collectstatic imports settings, which refuses to start without these.
+RUN DJANGO_SECRET_KEY=build-only \
+    ADMIN_PASSWORD=build-only \
+    POSTGRES_USER=build-only \
+    POSTGRES_PASSWORD=build-only \
+    python manage.py collectstatic --noinput
+
+RUN groupadd --system app && useradd --system --gid app --home-dir /app app \
+    && chown -R app:app /app
+USER app
+
 EXPOSE 8000
+
 # Wait for Postgres by retrying migrate, then serve.
 CMD ["sh", "-c", "until python manage.py migrate --noinput; do echo 'waiting for database...'; sleep 3; done; exec gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 2 --timeout 60"]

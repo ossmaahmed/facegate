@@ -4,12 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}FaceGate{% endblock %}</title>
+  <link rel="icon" href="{% static 'img/favicon.svg' %}" type="image/svg+xml">
   <link rel="stylesheet" href="{% static 'css/app.css' %}">
 </head>
-<body>
-  <header class="top"><span class="brand">FaceGate</span>{% block nav %}{% endblock %}</header>
-  <main>{% block content %}{% endblock %}</main>
-  <script src="{% static 'js/common.js' %}"></script>
-  {% block scripts %}{% endblock %}
+<body class="{% block body_class %}{% endblock %}">
+{% block shell %}
+  <header class="top">
+    <a class="brand" href="/kiosk"><span class="mark">F</span><span>FaceGate</span></a>
+    <nav class="nav">{% block nav %}{% endblock %}</nav>
+  </header>
+  <main class="page">{% block content %}{% endblock %}</main>
+{% endblock %}
+<script src="{% static 'js/common.js' %}"></script>
+{% block scripts %}{% endblock %}
 </body>
 </html>

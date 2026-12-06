@@ -1,15 +1,39 @@
 {% extends "attendance/base.html" %}
 {% load static %}
-{% block title %}Check in - FaceGate{% endblock %}
-{% block content %}
-<section class="panel center">
-  <h1>Look at the camera</h1>
-  <div class="video-wrap">
-    <video id="video" autoplay playsinline muted></video>
+{% block title %}Check in / out - FaceGate{% endblock %}
+{% block body_class %}kiosk{% endblock %}
+{% block shell %}
+<div class="kiosk-shell">
+  <header class="kiosk-bar">
+    <div class="kiosk-brand"><span class="pulse"></span><span>FaceGate</span></div>
+    <div class="kiosk-clock">
+      <span id="clock-time">--:--</span>
+      <span id="clock-date"></span>
+    </div>
+  </header>
+
+  <main class="kiosk-stage">
+    <div class="camera-frame" id="camera-frame">
+      <video id="video" autoplay playsinline muted></video>
+      <div class="camera-vignette"></div>
+      <div class="face-guide" id="face-guide"></div>
+      <div class="camera-status" id="camera-status" data-state="idle">Starting camera&hellip;</div>
+    </div>
+    <p class="kiosk-hint" id="hint">Stand in front of the camera and look straight at it. Scanning starts automatically.</p>
+  </main>
+
+  <footer class="kiosk-bar kiosk-foot">
+    <button id="scan" class="btn btn-ghost" type="button">Scan now</button>
+  </footer>
+</div>
+
+<div class="result-overlay" id="result" hidden>
+  <div class="result-card" id="result-card">
+    <div class="result-avatar" id="result-avatar"></div>
+    <h2 id="result-title"></h2>
+    <p class="result-line" id="result-line"></p>
+    <p class="result-meta" id="result-meta"></p>
   </div>
-  <p id="camera-error" class="msg error" hidden></p>
-  <button id="scan" class="btn big" disabled>Check in / out</button>
-  <div id="result" class="card" hidden></div>
-</section>
+</div>
 {% endblock %}
 {% block scripts %}<script src="{% static 'js/kiosk.js' %}"></script>{% endblock %}

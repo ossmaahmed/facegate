@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 import logging
 
@@ -10,9 +11,9 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from . import face_client
-from .auth import admin_api, admin_page, credentials_ok, is_admin
+from .auth import admin_api, admin_page, credentials_ok
 from .models import Employee
-from .services import audit, record_attendance, today_summary
+from .services import audit, day_summary, record_attendance
 
 log = logging.getLogger(__name__)
 
@@ -30,14 +31,28 @@ def _valid_image(data):
     return isinstance(img, str) and 0 < len(img) <= settings.MAX_IMAGE_B64_BYTES
 
 
+def _parse_day(value):
+    """A YYYY-MM-DD query parameter, or today when absent or malformed."""
+    if not value:
+        return None
+    try:
+        day = dt.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if day > timezone.localdate():
+        return None
+    return day
+
+
 @require_GET
 def health(request):
     try:
         with connection.cursor() as cur:
             cur.execute("SELECT 1")
-        return JsonResponse({"status": "ok"})
-    except Exception as exc:
-        return JsonResponse({"status": "error", "detail": str(exc)}, status=503)
+    except Exception as exc:  # the probe only needs to know it is up
+        log.warning("health check failed: %s", exc)
+        return JsonResponse({"status": "error"}, status=503)
+    return JsonResponse({"status": "ok"})
 
 
 def home(request):
@@ -78,42 +93,62 @@ def admin_logout(request):
 @ensure_csrf_cookie
 @admin_page
 def admin_dashboard(request):
-    employees = Employee.objects.order_by("-active", "name")
-    return render(
-        request,
-        "attendance/admin.html",
-        {"summary": today_summary(), "employees": employees, "work_start": settings.WORK_START},
-    )
+    day = _parse_day(request.GET.get("date"))
+    return render(request, "attendance/admin.html", {
+        "summary": day_summary(day),
+        "employees": Employee.objects.order_by("-active", "name"),
+        "today": timezone.localdate().isoformat(),
+    })
 
 
 @require_POST
 def api_verify(request):
     data = _json_body(request)
     if not _valid_image(data):
-        return JsonResponse({"error": "image_b64 is required"}, status=400)
+        return JsonResponse({"match": False, "reason": "bad_image"}, status=400)
+
     try:
         result = face_client.verify(data["image_b64"])
     except face_client.FaceServiceError as exc:
+        log.warning("face-service error on verify: %s", exc)
         audit("verify_error", request, detail=exc)
-        return JsonResponse({"error": "face_service_unavailable"}, status=502)
+        return JsonResponse({"match": False, "reason": "face_service_down"}, status=502)
 
     if result.get("match"):
-        record = record_attendance(result["employee_id"], result.get("score", 0.0))
-        if record is not None:
-            audit("verify_match", request, employee=record.employee,
-                  detail=f"{record.kind} score={result.get('score')}")
-            local = timezone.localtime(record.recorded_at)
+        try:
+            score = float(result.get("score") or 0.0)
+        except (TypeError, ValueError):
+            score = 0.0
+        record, status = record_attendance(result["employee_id"], score)
+        if record is None:
+            audit("verify_inactive", request, detail=str(result.get("employee_id")))
             return JsonResponse({
-                "match": True,
-                "name": record.employee.name,
-                "kind": record.kind,
-                "time": local.strftime("%H:%M"),
-                "date": local.strftime("%Y-%m-%d"),
-                "late": record.is_late,
-                "score": result.get("score"),
+                "match": False,
+                "reason": "inactive",
+                "name": result.get("name"),
             })
-    reason = result.get("reason", "")
-    audit("verify_no_match", request, detail=f"score={result.get('score')} {reason}".strip())
+        local = timezone.localtime(record.recorded_at)
+        audit(
+            "verify_duplicate" if status == "duplicate" else "verify_match",
+            request,
+            employee=record.employee,
+            detail=f"{record.kind} score={result.get('score')}",
+        )
+        return JsonResponse({
+            "match": True,
+            "duplicate": status == "duplicate",
+            "employee_id": record.employee_id,
+            "name": record.employee.name,
+            "kind": record.kind,
+            "time": local.strftime("%H:%M"),
+            "date": local.strftime("%Y-%m-%d"),
+            "late": record.is_late,
+            "score": result.get("score"),
+        })
+
+    # no_face, no_employees (nobody enrolled yet) or a below-threshold score.
+    reason = result.get("reason") or "no_match"
+    audit("verify_no_match", request, detail=f"score={result.get('score')} reason={reason}")
     return JsonResponse({"match": False, "reason": reason, "score": result.get("score")})
 
 
@@ -134,7 +169,10 @@ def api_enroll(request):
         employee.delete()
         audit("enroll_failed", request, detail=f"{name}: {exc}")
         if exc.status == 422:
-            return JsonResponse({"error": "no_face", "message": "No face found in the photo. Try a clearer, front-facing photo."}, status=422)
+            return JsonResponse({
+                "error": "no_face",
+                "message": "No face found in that photo. Try again facing the camera in good light.",
+            }, status=422)
         return JsonResponse({"error": "face_service_unavailable"}, status=502)
     audit("enroll", request, employee=employee, detail=name)
     return JsonResponse({"ok": True, "employee_id": employee.id, "name": name})
@@ -143,7 +181,7 @@ def api_enroll(request):
 @require_GET
 @admin_api
 def api_summary(request):
-    return JsonResponse(today_summary())
+    return JsonResponse(day_summary(_parse_day(request.GET.get("date"))))
 
 
 @require_GET
@@ -162,4 +200,16 @@ def api_deactivate(request, employee_id):
     employee.active = False
     employee.save(update_fields=["active"])
     audit("deactivate", request, employee=employee, detail=employee.name)
-    return JsonResponse({"ok": True})
+    return JsonResponse({"ok": True, "active": False})
+
+
+@require_POST
+@admin_api
+def api_activate(request, employee_id):
+    employee = Employee.objects.filter(id=employee_id).first()
+    if employee is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    employee.active = True
+    employee.save(update_fields=["active"])
+    audit("activate", request, employee=employee, detail=employee.name)
+    return JsonResponse({"ok": True, "active": True})

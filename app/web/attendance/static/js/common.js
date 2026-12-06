@@ -1,55 +1,100 @@
-function getCookie(name) {
-  const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
-  return m ? decodeURIComponent(m[1]) : '';
-}
-
-async function postJSON(url, body) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
-    body: JSON.stringify(body || {}),
-    credentials: 'same-origin',
-  });
-  let data = {};
-  try { data = await res.json(); } catch (e) {}
-  return { status: res.status, ok: res.ok, data };
-}
-
-async function startCamera(video, errorEl, onReady) {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    errorEl.textContent = 'Camera is not available. Open this page over HTTPS (or localhost) in a browser that supports the camera.';
-    errorEl.hidden = false;
-    return;
+/* Small helpers shared by every page. No build step, no dependencies. */
+window.FaceGate = (function () {
+  function getCookie(name) {
+    const match = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]*)'));
+    return match ? decodeURIComponent(match[1]) : '';
   }
-  try {
+
+  async function postJSON(url, body) {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
+      body: JSON.stringify(body || {}),
+      credentials: 'same-origin',
+    });
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* empty or non-JSON body */ }
+    return { status: res.status, ok: res.ok, data };
+  }
+
+  async function getJSON(url) {
+    const res = await fetch(url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* ignore */ }
+    return { status: res.status, ok: res.ok, data };
+  }
+
+  function esc(value) {
+    const div = document.createElement('div');
+    div.textContent = value == null ? '' : String(value);
+    return div.innerHTML;
+  }
+
+  function initials(name) {
+    const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+    if (!parts.length) return '?';
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+  }
+
+  function hue(name) {
+    let sum = 0;
+    for (const ch of String(name || '')) sum += ch.charCodeAt(0);
+    return (sum * 37) % 360;
+  }
+
+  /* Resolves with the MediaStream, rejects with a readable Error. */
+  async function startCamera(video) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('This browser cannot open a camera. Use Chrome, Edge or Firefox on localhost or HTTPS.');
+    }
     const stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
       audio: false,
     });
     video.srcObject = stream;
     await video.play();
-    onReady();
-  } catch (e) {
-    errorEl.textContent = 'Could not open the camera: ' + e.name + '. Allow camera access and reload.';
-    errorEl.hidden = false;
+    if (!video.videoWidth) {
+      await new Promise((resolve) => video.addEventListener('loadedmetadata', resolve, { once: true }));
+    }
+    return stream;
   }
-}
 
-// Grab the current video frame as a base64 JPEG (no data-URL prefix), max 800px wide.
-function captureFrame(video) {
-  const scale = Math.min(1, 800 / video.videoWidth);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(video.videoWidth * scale);
-  canvas.height = Math.round(video.videoHeight * scale);
-  canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-  return canvas.toDataURL('image/jpeg', 0.9).split(',')[1];
-}
+  /* Current frame as base64 JPEG, downscaled so inference stays fast. */
+  function captureFrame(video, maxWidth = 800, quality = 0.85) {
+    if (!video.videoWidth) throw new Error('The camera is not ready yet.');
+    const scale = Math.min(1, maxWidth / video.videoWidth);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', quality).split(',')[1];
+  }
 
-function fileToB64(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result).split(',')[1]);
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
+  /* Uploaded photos are downscaled in the browser: a 12 MP phone photo is far more
+     than the face model needs, and the server rejects oversized bodies outright. */
+  function fileToScaledB64(file, maxSize = 1280, quality = 0.88) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Could not read that file.'));
+      reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => reject(new Error('That file is not an image.'));
+        img.onload = () => {
+          const scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.round(img.width * scale);
+          canvas.height = Math.round(img.height * scale);
+          canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+          resolve(canvas.toDataURL('image/jpeg', quality).split(',')[1]);
+        };
+        img.src = String(reader.result);
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+
+  return { getCookie, postJSON, getJSON, esc, initials, hue, startCamera, captureFrame, fileToScaledB64, sleep };
+})();

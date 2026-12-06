@@ -17,6 +17,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("face-service")
 
 MATCH_THRESHOLD = float(os.environ.get("MATCH_THRESHOLD", "0.45"))
+EMBEDDING_DIM = 512
 
 VERIFY_TOTAL = Counter("face_verify", "Verification attempts by result", ["result"])
 VERIFY_LATENCY = Histogram(
@@ -36,6 +37,7 @@ async def lifespan(app: FastAPI):
     state["backend"] = load_backend()  # raises at startup if the model cannot load
     log.info("backend=%s threshold=%s", state["backend"].name, MATCH_THRESHOLD)
     yield
+    state.clear()
 
 
 app = FastAPI(title="FaceGate face-service", lifespan=lifespan)
@@ -63,47 +65,76 @@ def _decode(image_b64: str) -> bytes:
     return data
 
 
+def _embed(image_b64: str):
+    emb = state["backend"].embed(_decode(image_b64))
+    if emb is None:
+        return None
+    emb = np.asarray(emb, dtype=np.float32)
+    norm = float(np.linalg.norm(emb))
+    if norm == 0 or emb.shape != (EMBEDDING_DIM,):
+        return None
+    return emb / norm
+
+
 @app.get("/health")
 def health():
+    if "backend" not in state:
+        return Response('{"status": "starting"}', status_code=503, media_type="application/json")
     return {"status": "ok", "backend": state["backend"].name}
 
 
 @app.post("/enroll")
 def enroll(body: EnrollIn):
-    data = _decode(body.image_b64)
-    emb = state["backend"].embed(data)
+    emb = _embed(body.image_b64)
     if emb is None:
         raise HTTPException(status_code=422, detail="no_face")
-    if not db.save_embedding(body.employee_id, body.name, emb.astype(np.float32).tobytes()):
+    try:
+        saved = db.save_embedding(body.employee_id, body.name, emb.tobytes())
+    except Exception as exc:
+        log.error("enroll db error for employee %s: %s", body.employee_id, exc)
+        raise HTTPException(status_code=503, detail="database_unavailable")
+    if not saved:
         raise HTTPException(status_code=404, detail="employee_not_found")
-    EMPLOYEES_ACTIVE.set(db.count_active())
+    try:
+        EMPLOYEES_ACTIVE.set(db.count_active())
+    except Exception as exc:
+        log.warning("could not refresh employees_active: %s", exc)
+    log.info("enrolled employee=%s name=%r", body.employee_id, body.name)
     return {"ok": True}
 
 
 @app.post("/verify")
 def verify(body: VerifyIn):
-    data = _decode(body.image_b64)
     start = time.perf_counter()
-    result = {"match": False, "employee_id": None, "name": None, "score": 0.0}
+    result = {"match": False, "employee_id": None, "name": None, "score": 0.0, "reason": "no_face"}
     try:
-        emb = state["backend"].embed(data)
-        if emb is None:
-            result["reason"] = "no_face"
-        else:
-            rows = db.active_embeddings()
-            if rows:
+        emb = _embed(body.image_b64)
+        if emb is not None:
+            try:
+                rows = db.active_embeddings()
+            except Exception as exc:
+                log.error("verify db error: %s", exc)
+                raise HTTPException(status_code=503, detail="database_unavailable")
+            if not rows:
+                result["reason"] = "no_employees"
+            else:
                 matrix = np.stack([np.frombuffer(r[2], dtype=np.float32) for r in rows])
                 matrix = matrix / np.linalg.norm(matrix, axis=1, keepdims=True)
                 scores = matrix @ emb
                 best = int(np.argmax(scores))
                 result["score"] = round(float(scores[best]), 4)
                 if scores[best] >= MATCH_THRESHOLD:
-                    result.update(match=True, employee_id=rows[best][0], name=rows[best][1])
-            else:
-                result["reason"] = "no_employees"
+                    result.update(match=True, reason="match", employee_id=rows[best][0], name=rows[best][1])
+                else:
+                    result["reason"] = "no_match"
     finally:
         VERIFY_LATENCY.observe(time.perf_counter() - start)
     VERIFY_TOTAL.labels(result="match" if result["match"] else "no_match").inc()
+    log.info(
+        "verify match=%s score=%s reason=%s employee=%s took=%.0fms",
+        result["match"], result["score"], result["reason"], result["employee_id"],
+        (time.perf_counter() - start) * 1000,
+    )
     return result
 
 
