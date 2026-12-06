@@ -1,0 +1,21 @@
+{% extends "attendance/base.html" %}
+{% load static %}
+{% block title %}Enroll employee - FaceGate{% endblock %}
+{% block nav %}<a href="/admin">Dashboard</a>{% endblock %}
+{% block content %}
+<section class="panel center">
+  <h1>Enroll an employee</h1>
+  <p class="muted">Only the face embedding is stored. The photo is never saved.</p>
+  <label for="name">Full name</label>
+  <input id="name" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Sara Hassan">
+  <div class="video-wrap"><video id="video" autoplay playsinline muted></video></div>
+  <canvas id="preview" hidden></canvas>
+  <p id="camera-error" class="msg error" hidden></p>
+  <div class="row">
+    <button id="capture" class="btn" disabled>Take photo and enroll</button>
+    <label class="btn secondary">Upload a photo instead<input id="file" type="file" accept="image/*" hidden></label>
+  </div>
+  <p id="status" class="msg" hidden></p>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/enroll.js' %}"></script>{% endblock %}

@@ -1,0 +1,71 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-facegate}
+      POSTGRES_USER: ${POSTGRES_USER:-facegate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-facegate-local}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [data]
+
+  face-service:
+    build: ./face-service
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-facegate}
+      POSTGRES_USER: ${POSTGRES_USER:-facegate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-facegate-local}
+      MATCH_THRESHOLD: ${MATCH_THRESHOLD:-0.45}
+      FACE_BACKEND: insightface
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app, data]
+
+  web:
+    build: ./web
+    environment:
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-dev-secret-change-me}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-*}
+      CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-}
+      TIME_ZONE: ${TIME_ZONE:-Africa/Cairo}
+      WORK_START: ${WORK_START:-09:00}
+      LATE_GRACE_MINUTES: ${LATE_GRACE_MINUTES:-0}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-local-change-me}
+      FACE_SERVICE_URL: http://face-service:8001
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB:-facegate}
+      POSTGRES_USER: ${POSTGRES_USER:-facegate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-facegate-local}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      face-service:
+        condition: service_started
+    networks: [edge, app, data]
+
+  gateway:
+    build: ./gateway
+    ports:
+      - "8080:80"
+    depends_on:
+      - web
+      - face-service
+    networks: [edge]
+
+volumes:
+  pgdata:
+
+networks:
+  edge:
+  app:
+  data:

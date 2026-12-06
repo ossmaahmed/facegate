@@ -1,0 +1,6 @@
+Django==4.2.16
+gunicorn==22.0.0
+whitenoise==6.7.0
+psycopg2-binary==2.9.9
+requests==2.32.3
+tzdata==2024.2

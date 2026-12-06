@@ -1,0 +1,15 @@
+{% extends "attendance/base.html" %}
+{% load static %}
+{% block title %}Check in - FaceGate{% endblock %}
+{% block content %}
+<section class="panel center">
+  <h1>Look at the camera</h1>
+  <div class="video-wrap">
+    <video id="video" autoplay playsinline muted></video>
+  </div>
+  <p id="camera-error" class="msg error" hidden></p>
+  <button id="scan" class="btn big" disabled>Check in / out</button>
+  <div id="result" class="card" hidden></div>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/kiosk.js' %}"></script>{% endblock %}

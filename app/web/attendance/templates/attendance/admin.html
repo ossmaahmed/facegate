@@ -1,0 +1,58 @@
+{% extends "attendance/base.html" %}
+{% load static %}
+{% block title %}Dashboard - FaceGate{% endblock %}
+{% block nav %}
+<a href="/enroll">Add employee</a>
+<form method="post" action="/admin/logout" class="inline">{% csrf_token %}<button class="link" type="submit">Log out</button></form>
+{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Today, {{ summary.date }}</h1>
+  <div class="grid">
+    <div>
+      <h2>In right now ({{ summary.in_now|length }})</h2>
+      <ul class="list">
+        {% for p in summary.in_now %}<li>{{ p.name }} <span class="muted">since {{ p.since }}</span></li>{% empty %}<li class="muted">Nobody is in.</li>{% endfor %}
+      </ul>
+    </div>
+    <div>
+      <h2>Late arrivals ({{ summary.late|length }})</h2>
+      <p class="muted small">Work starts at {{ work_start }}.</p>
+      <ul class="list">
+        {% for p in summary.late %}<li>{{ p.name }} <span class="muted">arrived {{ p.arrived }}</span></li>{% empty %}<li class="muted">No late arrivals.</li>{% endfor %}
+      </ul>
+    </div>
+  </div>
+
+  <h2>Today's records per employee</h2>
+  <table>
+    <thead><tr><th>Employee</th><th>First check-in</th><th>Last event</th><th>Records</th><th>All events</th></tr></thead>
+    <tbody>
+      {% for r in summary.per_employee %}
+      <tr>
+        <td>{{ r.name }}{% if r.late %} <span class="tag late">late</span>{% endif %}</td>
+        <td>{{ r.first_check_in }}</td>
+        <td>{% if r.last_event == "check_in" %}Check-in{% else %}Check-out{% endif %} at {{ r.last_time }}</td>
+        <td>{{ r.records }}</td>
+        <td class="small">{% for e in r.events %}{% if e.kind == "check_in" %}in{% else %}out{% endif %} {{ e.time }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+      </tr>
+      {% empty %}<tr><td colspan="5" class="muted">No records yet today.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+
+  <h2>Employees</h2>
+  <table>
+    <thead><tr><th>Name</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+      {% for e in employees %}
+      <tr>
+        <td>{{ e.name }}</td>
+        <td>{% if e.active %}Active{% else %}<span class="muted">Deactivated</span>{% endif %}</td>
+        <td>{% if e.active %}<button class="btn small danger" data-deactivate="{{ e.id }}" data-name="{{ e.name }}">Deactivate</button>{% endif %}</td>
+      </tr>
+      {% empty %}<tr><td colspan="3" class="muted">No employees yet. <a href="/enroll">Add one</a>.</td></tr>{% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/admin.js' %}"></script>{% endblock %}
