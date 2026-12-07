@@ -1,34 +1,24 @@
-FROM python:3.11-slim
+# The full image, not -slim: it is built on buildpack-deps, which already ships gcc, g++ and
+# make for insightface's Cython extension, and pulls in libgomp1 through libgcc-12-dev for
+# onnxruntime's OpenMP runtime. Nothing has to be installed with apt at build time, which is
+# what used to hang for hours on a slow mirror.
+FROM python:3.11
 
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
     MODEL_DIR=/models
 
-# A stalled connection to the Debian mirror can leave apt waiting for hours. Cap every
-# connection, retry a few times, and let the build fail instead of hanging.
-RUN printf '%s\n' \
-      'Acquire::http::Timeout "20";' \
-      'Acquire::https::Timeout "20";' \
-      'Acquire::Retries "3";' \
-      'Acquire::http::Pipeline-Depth "0";' \
-      > /etc/apt/apt.conf.d/99-network-timeouts
-
-ENV DEBIAN_FRONTEND=noninteractive
-
-# insightface compiles a small Cython extension, so build tools are needed while installing.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential libgomp1 \
-    && rm -rf /var/lib/apt/lists/*
-
 WORKDIR /app
 
+# Requirements change far less often than code, so they get their own layer: editing anything
+# below never re-runs pip.
 COPY requirements.txt .
-RUN pip install -r requirements.txt \
-    && apt-get purge -y build-essential && apt-get autoremove -y \
-    && rm -rf /var/lib/apt/lists/*
+RUN pip install -r requirements.txt
 
-# Download the buffalo_l model at build time so requests never wait on a download.
+# Download the buffalo_l model at build time so requests never wait on a download. It sits
+# above the code copy, so a code change reuses it, and it also proves at build time that the
+# native libraries onnxruntime needs are present.
 RUN python -c "from insightface.app import FaceAnalysis; a = FaceAnalysis(name='buffalo_l', root='/models', providers=['CPUExecutionProvider']); a.prepare(ctx_id=-1, det_size=(640, 640)); print('buffalo_l ready')"
 
 COPY . .
