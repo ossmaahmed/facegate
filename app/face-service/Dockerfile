@@ -5,6 +5,17 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     MODEL_DIR=/models
 
+# A stalled connection to the Debian mirror can leave apt waiting for hours. Cap every
+# connection, retry a few times, and let the build fail instead of hanging.
+RUN printf '%s\n' \
+      'Acquire::http::Timeout "20";' \
+      'Acquire::https::Timeout "20";' \
+      'Acquire::Retries "3";' \
+      'Acquire::http::Pipeline-Depth "0";' \
+      > /etc/apt/apt.conf.d/99-network-timeouts
+
+ENV DEBIAN_FRONTEND=noninteractive
+
 # insightface compiles a small Cython extension, so build tools are needed while installing.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends build-essential libgomp1 \

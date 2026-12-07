@@ -91,11 +91,22 @@ change behaviour:
 
 ## Local development
 
-`docker-compose.override.yml` loads automatically and is development-only: it turns on
-`DJANGO_DEBUG` (real tracebacks instead of a generic error page) and publishes `web` on 8000
-and `face-service` on 8001 so you can call them directly.
+`docker-compose.override.yml` loads automatically and is development-only. It turns on
+`DJANGO_DEBUG` (real tracebacks instead of a generic error page), publishes `web` on 8000 and
+`face-service` on 8001 so you can call them directly, and mounts the source into both
+containers so they run in reload mode:
 
-Run the production-shaped stack instead:
+- `web` runs Django's development server and picks up view, template, CSS and JS changes on save.
+- `face-service` runs `uvicorn --reload` and restarts its worker on save. The face model is
+  loaded at startup, so it needs a few seconds to answer again after a restart.
+
+A code change needs no rebuild. Rebuild only when `requirements.txt` or a Dockerfile changes:
+
+```bash
+docker compose up -d --build
+```
+
+Run the production-shaped stack instead (no mounts, no reload, gunicorn behind nginx):
 
 ```bash
 docker compose -f docker-compose.yml up -d --build

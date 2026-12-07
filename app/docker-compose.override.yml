@@ -1,14 +1,39 @@
-# Loaded automatically by `docker compose up` in this folder. Local development only:
-# DEBUG gives real tracebacks in the browser, and the two ports below let you reach
-# the containers directly without going through the gateway.
-# Run without it for a production-shaped stack:
+# Local development overlay. `docker compose up` in this folder picks it up automatically;
+# the production-shaped stack ignores it:
 #   docker compose -f docker-compose.yml up -d --build
+#
+# Development mode mounts the source into the two application containers and runs them in
+# reload mode, so a code change takes effect on save with no image rebuild. Rebuild only
+# when requirements.txt or a Dockerfile changes:
+#   docker compose up -d --build
 services:
   web:
     environment:
       DJANGO_DEBUG: ${DJANGO_DEBUG:-true}
     ports:
       - "${WEB_PORT:-8000}:8000"
+    volumes:
+      - ./web:/app
+    # Django's development server, which also serves static files while DEBUG is on.
+    command:
+      - sh
+      - -c
+      - until python manage.py migrate --noinput; do echo 'waiting for database...'; sleep 3; done; exec python manage.py runserver 0.0.0.0:8000
+
   face-service:
     ports:
       - "${FACE_SERVICE_PORT:-8001}:8001"
+    volumes:
+      - ./face-service:/app
+    # --reload restarts the worker on save. The model lives in /models in the image, so it
+    # is not remounted here; it reloads from disk on each restart.
+    command:
+      - uvicorn
+      - main:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8001"
+      - --reload
+      - --reload-dir
+      - /app
