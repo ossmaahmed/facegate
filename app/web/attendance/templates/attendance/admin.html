@@ -1,119 +1,217 @@
 {% extends "attendance/base.html" %}
 {% load static %}
 {% block title %}Dashboard - FaceGate{% endblock %}
-{% block nav %}
-<a class="nav-link" href="/kiosk">Kiosk</a>
-<a class="nav-link" href="/enroll">Add employee</a>
-<form method="post" action="/admin/logout" class="inline">{% csrf_token %}<button class="nav-link nav-button" type="submit">Log out</button></form>
-{% endblock %}
-{% block content %}
-<div class="page-head">
-  <div>
-    <h1>Dashboard</h1>
-    <p class="subtitle">Face-recognition attendance: who is in right now, who arrived late, and each person's log for the day.</p>
+{% block body_class %}dash{% endblock %}
+{% block shell %}
+<div class="shell">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="logo">F</span>
+      <div>
+        <div class="brand-name">FaceGate</div>
+        <div class="brand-sub">Attendance</div>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <div class="nav-label">Workspace</div>
+      <a class="active" href="/admin"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
+      <a href="/kiosk"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 012-2h2M20 8V6a2 2 0 00-2-2h-2M4 16v2a2 2 0 002 2h2M20 16v2a2 2 0 01-2 2h-2"/><circle cx="12" cy="12" r="3.2"/></svg>Kiosk</a>
+      <a href="/enroll"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>Add employee</a>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="user">
+        <span class="avatar avatar-lg">{{ admin_username|slice:":2"|upper }}</span>
+        <div class="user-meta">
+          <div class="user-name">{{ admin_username }}</div>
+          <div class="user-role">Owner</div>
+        </div>
+      </div>
+      <form class="logout-form" method="post" action="/admin/logout">{% csrf_token %}
+        <button type="submit"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>Log out</button>
+      </form>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">Dashboard</div>
+        <div class="page-sub">
+          {{ summary.date_label }}
+          <span aria-hidden="true">&middot;</span> Work starts {{ summary.work_start }}{% if summary.grace_minutes %} <span aria-hidden="true">&middot;</span> {{ summary.grace_minutes }} min grace{% endif %}
+        </div>
+      </div>
+      <div class="spacer"></div>
+      <form class="date-form" method="get" action="/admin">
+        <label class="date-pill">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>
+          <input id="date" name="date" type="date" value="{{ summary.date }}" max="{{ today }}" aria-label="Day to show">
+        </label>
+        {% if not summary.is_today %}<a class="btn btn-2 btn-sm" href="/admin">Today</a>{% endif %}
+      </form>
+      <a class="btn" href="/enroll"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add employee</a>
+    </header>
+
+    <div class="content">
+
+      <section class="full stats" id="stats">
+        <div class="card stat">
+          <div class="stat-top"><span class="dot dot-ok"></span><span class="stat-label">{% if summary.is_today %}On site now{% else %}Present{% endif %}</span></div>
+          <div class="stat-value num" data-stat="{% if summary.is_today %}inside{% else %}present{% endif %}">{% if summary.is_today %}{{ summary.totals.inside }}{% else %}{{ summary.totals.present }}{% endif %}</div>
+          <div class="stat-foot">of <b data-stat="employees">{{ summary.totals.employees }}</b> employees</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-top"><span class="dot dot-warn"></span><span class="stat-label">{% if summary.is_today %}Late today{% else %}Late{% endif %}</span></div>
+          <div class="stat-value num" data-stat="late">{{ summary.totals.late }}</div>
+          <div class="stat-foot">after <b>{{ summary.work_start }}</b>{% if summary.grace_minutes %} + {{ summary.grace_minutes }} min grace{% endif %}</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-top"><span class="dot"></span><span class="stat-label">Absent</span></div>
+          <div class="stat-value num" data-stat="absent">{{ summary.totals.absent }}</div>
+          <div class="stat-foot">no scan recorded</div>
+        </div>
+        <div class="card stat">
+          <div class="stat-top"><span class="dot dot-brand"></span><span class="stat-label">Employees</span></div>
+          <div class="stat-value num" data-stat="employees">{{ summary.totals.employees }}</div>
+          <div class="stat-foot"><span data-stat="disabled">{{ summary.totals.disabled }}</span> disabled</div>
+        </div>
+      </section>
+
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Log for the day</div>
+              <div class="card-sub">Check-in, break, check-out and net hours</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Employee</th><th>Status</th><th>Check-in</th><th>Break</th><th>Check-out</th><th>Net hours</th>
+                </tr>
+              </thead>
+              <tbody id="log-body">
+                {% for r in summary.per_employee %}
+                <tr data-employee="{{ r.employee_id }}">
+                  <td>
+                    <div class="who">
+                      <span class="avatar">{{ r.initials }}</span>
+                      <span class="who-name">{{ r.name }}</span>
+                      {% if r.late %}<span class="who-tag">Late {{ r.late_minutes }}m</span>{% endif %}
+                    </div>
+                  </td>
+                  <td>
+                    {% if not r.active %}<span class="badge badge-muted"><span class="dot"></span>Disabled</span>
+                    {% elif r.inside and summary.is_today %}<span class="badge badge-ok"><span class="dot"></span>In</span>
+                    {% elif r.inside %}<span class="badge badge-warn"><span class="dot"></span>No check-out</span>
+                    {% elif r.records %}<span class="badge badge-out"><span class="dot"></span>Out</span>
+                    {% else %}<span class="badge badge-warn"><span class="dot"></span>Absent</span>{% endif %}
+                  </td>
+                  <td class="mono t">{{ r.check_in|default:"—" }}</td>
+                  <td class="break-cell">{{ r.break_label|default:"—" }}</td>
+                  <td class="mono t">{{ r.check_out|default:"—" }}</td>
+                  <td class="mono t">{{ r.net|default:"—" }}</td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="6" class="empty">No employees yet. <a href="/enroll">Add the first one</a>.</td></tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <div class="table-foot">
+            <span id="row-count">{{ summary.per_employee|length }} employee{{ summary.per_employee|length|pluralize }}</span>
+            <div class="spacer"></div>
+            <span id="updated">Updated just now</span>
+          </div>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <div class="card-title">Live activity</div>
+            <div class="spacer"></div>
+            <span class="badge badge-ok"><span class="dot"></span>Live</span>
+          </div>
+          <div class="feed" id="feed">
+            {% for item in summary.activity %}
+            <div class="feed-item">
+              <span class="feed-icon {{ item.tone }}">
+                {% if item.tone == "ok" %}<svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>
+                {% elif item.tone == "warn" %}<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+                {% elif item.tone == "brand" %}<svg viewBox="0 0 24 24"><path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/></svg>
+                {% else %}<svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>{% endif %}
+              </span>
+              <div class="feed-text"><b>{{ item.name }}</b> {{ item.action }}</div>
+              <div class="spacer"></div>
+              <div class="feed-time">{{ item.time }}</div>
+            </div>
+            {% empty %}
+            <div class="feed-empty">Nothing has happened on this day yet.</div>
+            {% endfor %}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div class="card-title">Employees</div>
+            <div class="spacer"></div>
+            <span class="card-sub">{{ employees|length }} total</span>
+          </div>
+          <div class="people-mini" id="employee-list">
+            {% for e in employees %}
+            <div class="person" data-id="{{ e.id }}" data-active="{% if e.active %}1{% else %}0{% endif %}">
+              <span class="avatar">{{ e.initials }}</span>
+              <div class="person-id">
+                <div class="n">{{ e.name }}</div>
+                <span class="badge {% if e.active %}badge-ok{% else %}badge-muted{% endif %}" data-state><span class="dot"></span>{% if e.active %}Active{% else %}Disabled{% endif %}</span>
+              </div>
+              <button class="btn btn-ghost btn-xs" type="button"
+                      data-toggle="{{ e.id }}" data-active="{% if e.active %}1{% else %}0{% endif %}" data-name="{{ e.name }}">
+                {% if e.active %}Disable{% else %}Enable{% endif %}
+              </button>
+            </div>
+            {% empty %}
+            <div class="feed-empty">No employees yet. <a href="/enroll">Add the first one</a>.</div>
+            {% endfor %}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><div class="card-title">System status</div></div>
+          <div id="status-rows">
+            <div class="status-row">
+              <span class="dot {% if summary.status.face %}dot-ok{% else %}dot-danger{% endif %}"></span>
+              <span class="name">Face recognition</span>
+              <span class="val {% if not summary.status.face %}warn{% endif %}" data-status="face">{% if summary.status.face %}Operational{% else %}Unreachable{% endif %}</span>
+            </div>
+            <div class="status-row">
+              <span class="dot {% if summary.status.database %}dot-ok{% else %}dot-danger{% endif %}"></span>
+              <span class="name">Database</span>
+              <span class="val {% if not summary.status.database %}warn{% endif %}" data-status="database">{% if summary.status.database %}Operational{% else %}Unreachable{% endif %}</span>
+            </div>
+            <div class="status-row">
+              <span class="dot dot-brand"></span>
+              <span class="name">Scans recorded</span>
+              <span class="val muted" data-status="scans">{{ summary.status.scans }}{% if summary.status.last_scan %} &middot; last {{ summary.status.last_scan }}{% endif %}</span>
+            </div>
+          </div>
+        </section>
+      </div>
+
+    </div>
   </div>
-  <form class="day-picker" method="get" action="/admin">
-    <label class="field field-inline">
-      <span>Day</span>
-      <input id="date" name="date" type="date" value="{{ summary.date }}" max="{{ today }}">
-    </label>
-    {% if not summary.is_today %}<a class="btn btn-subtle btn-small" href="/admin">Today</a>{% endif %}
-  </form>
 </div>
 
-<section class="stats" id="stats">
-  <div class="stat"><span class="stat-label">In right now</span><span class="stat-value ok" data-stat="inside">{{ summary.totals.inside }}</span></div>
-  <div class="stat"><span class="stat-label">Late today</span><span class="stat-value warn" data-stat="late">{{ summary.totals.late }}</span></div>
-  <div class="stat"><span class="stat-label">Absent</span><span class="stat-value" data-stat="absent">{{ summary.totals.absent }}</span></div>
-  <div class="stat"><span class="stat-label">Employees</span><span class="stat-value" data-stat="employees">{{ summary.totals.employees }}</span></div>
-</section>
-
-<p class="meta-line">
-  <span>{{ summary.date_label }}</span>
-  <span class="dot-sep">&middot;</span>
-  <span>Work starts {{ summary.work_start }}{% if summary.grace_minutes %}, {{ summary.grace_minutes }} min grace{% endif %}</span>
-  <span class="dot-sep">&middot;</span>
-  <span id="updated">Updated just now</span>
-</p>
-
-<div class="two-col">
-  <section class="panel">
-    <h2>In right now</h2>
-    <ul class="people" id="people-inside">
-      {% for p in summary.in_now %}
-      <li><span class="avatar" style="--h: {{ p.hue }}">{{ p.initials }}</span><span class="person-name">{{ p.name }}</span><span class="person-meta">since {{ p.since }}</span></li>
-      {% empty %}
-      <li class="empty">Nobody is checked in.</li>
-      {% endfor %}
-    </ul>
-  </section>
-  <section class="panel">
-    <h2>Late arrivals</h2>
-    <ul class="people" id="people-late">
-      {% for p in summary.late %}
-      <li><span class="avatar" style="--h: {{ p.hue }}">{{ p.initials }}</span><span class="person-name">{{ p.name }}</span><span class="person-meta">arrived {{ p.arrived }}</span></li>
-      {% empty %}
-      <li class="empty">No late arrivals.</li>
-      {% endfor %}
-    </ul>
-  </section>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden>
+  <svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>
+  <span id="toast-text"></span>
+  <button class="undo" id="toast-undo" type="button">Undo</button>
 </div>
-
-<section class="panel">
-  <h2>Log for the day</h2>
-  <div class="table-wrap">
-    <table class="table" id="log-table">
-      <thead>
-        <tr><th>Employee</th><th>Status</th><th>First check-in</th><th>Last event</th><th>Scans</th><th>Timeline</th></tr>
-      </thead>
-      <tbody id="log-body">
-        {% for r in summary.per_employee %}
-        <tr>
-          <td><span class="avatar" style="--h: {{ r.hue }}">{{ r.initials }}</span> <span class="person-name">{{ r.name }}</span></td>
-          <td>
-            {% if not r.active %}<span class="badge badge-muted">Disabled</span>
-            {% elif r.inside %}<span class="badge badge-ok">In</span>
-            {% elif r.records %}<span class="badge badge-out">Out</span>
-            {% else %}<span class="badge badge-warn">Absent</span>{% endif %}
-          </td>
-          <td class="mono">{{ r.first_check_in|default:"—" }}</td>
-          <td>{% if r.last_event %}{% if r.last_event == "check_in" %}Check-in{% else %}Check-out{% endif %} <span class="mono">{{ r.last_time }}</span>{% else %}—{% endif %}</td>
-          <td class="mono">{{ r.records }}</td>
-          <td class="timeline">
-            {% for e in r.events %}<span class="chip {% if e.kind == 'check_in' %}chip-in{% else %}chip-out{% endif %}">{% if e.kind == "check_in" %}in{% else %}out{% endif %} {{ e.time }}</span>{% endfor %}
-          </td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="6" class="empty">No employees yet. <a href="/enroll">Add the first one</a>.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
-
-<section class="panel">
-  <h2>Employees</h2>
-  <div class="table-wrap">
-    <table class="table">
-      <thead><tr><th>Name</th><th>Status</th><th class="right">Actions</th></tr></thead>
-      <tbody>
-        {% for e in employees %}
-        <tr>
-          <td>{{ e.name }}</td>
-          <td>{% if e.active %}<span class="badge badge-ok">Active</span>{% else %}<span class="badge badge-muted">Disabled</span>{% endif %}</td>
-          <td class="right">
-            <button class="btn btn-small {% if e.active %}btn-danger{% else %}btn-subtle{% endif %}"
-                    data-toggle="{{ e.id }}" data-active="{% if e.active %}1{% else %}0{% endif %}" data-name="{{ e.name }}">
-              {% if e.active %}Disable{% else %}Enable{% endif %}
-            </button>
-          </td>
-        </tr>
-        {% empty %}
-        <tr><td colspan="3" class="empty">No employees yet. <a href="/enroll">Add one</a>.</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
-</section>
 {% endblock %}
 {% block scripts %}<script src="{% static 'js/admin.js' %}"></script>{% endblock %}

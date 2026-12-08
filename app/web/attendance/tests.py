@@ -200,3 +200,83 @@ class HealthTests(TestCase):
         response = self.client.get("/health")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["status"], "ok")
+
+
+def at(day, hour, minute):
+    return timezone.make_aware(dt.datetime.combine(day, dt.time(hour, minute)))
+
+
+class DayLogTests(TestCase):
+    """Check-in, break, check-out and net hours, built from the two scan kinds."""
+
+    def setUp(self):
+        self.client.post("/admin/login", {"username": "admin", "password": "test-pass"})
+        self.sara = Employee.objects.create(name="Sara Hassan")
+        self.today = timezone.localdate()
+
+    def row(self, day=None):
+        data = self.client.get("/api/admin/summary?date=" + (day or self.today).isoformat()).json()
+        return data["per_employee"][0]
+
+    def scan(self, kind, hour, minute, day=None):
+        return AttendanceRecord.objects.create(
+            employee=self.sara, kind=kind, recorded_at=at(day or self.today, hour, minute), score=0.8
+        )
+
+    def test_four_scans_give_a_break_and_net_hours_without_the_break(self):
+        self.scan("check_in", 9, 0)
+        self.scan("check_out", 13, 0)
+        self.scan("check_in", 13, 30)
+        self.scan("check_out", 17, 0)
+        row = self.row()
+        self.assertEqual(row["break_label"], "13:00 - 13:30")
+        self.assertEqual(row["check_out"], "17:00")
+        # 09:00-13:00 plus 13:30-17:00: the half hour break is the only part removed
+        self.assertEqual(row["net"], "7h 30m")
+
+    def test_a_day_with_no_break_scan_counts_in_full(self):
+        self.scan("check_in", 9, 0)
+        self.scan("check_out", 17, 0)
+        row = self.row()
+        self.assertIsNone(row["break_label"])
+        self.assertEqual(row["net"], "8h 00m")
+
+    def test_still_checked_in_has_no_check_out_and_counts_up_to_now(self):
+        start = timezone.now() - dt.timedelta(hours=2)
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in", recorded_at=start, score=0.8)
+        row = self.row()
+        self.assertIsNone(row["check_out"])
+        self.assertTrue(row["net_open"])
+        self.assertAlmostEqual(row["net_seconds"], 7200, delta=120)
+
+    def test_a_past_day_left_open_shows_no_checkout_instead_of_hours_to_now(self):
+        yesterday = self.today - dt.timedelta(days=1)
+        self.scan("check_in", 9, 0, day=yesterday)
+        row = self.row(yesterday)
+        self.assertIsNone(row["check_out"])
+        self.assertEqual(row["net"], "0h 00m")
+        html = self.client.get("/admin?date=" + yesterday.isoformat()).content.decode()
+        self.assertIn("No check-out", html)
+
+    def test_activity_puts_the_newest_scan_first(self):
+        self.scan("check_in", 9, 0)
+        self.scan("check_out", 12, 0)
+        data = self.client.get("/api/admin/summary").json()
+        self.assertEqual(data["activity"][0]["action"], "checked out")
+        self.assertEqual(data["activity"][0]["name"], "Sara Hassan")
+
+    def test_disabled_employee_history_stays_visible(self):
+        self.scan("check_in", 9, 0)
+        self.sara.active = False
+        self.sara.save()
+        row = self.row()
+        self.assertFalse(row["active"])
+        self.assertEqual(row["check_in"], "09:00")
+
+    def test_dashboard_renders_the_log_and_the_account_controls(self):
+        self.scan("check_in", 9, 0)
+        response = self.client.get("/admin")
+        self.assertEqual(response.status_code, 200)
+        for fragment in ("Log for the day", "Net hours", "Live activity", "System status",
+                         'data-toggle="%d"' % self.sara.id, "Updated just now"):
+            self.assertContains(response, fragment)

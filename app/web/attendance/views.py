@@ -13,7 +13,7 @@ from django.views.decorators.http import require_GET, require_POST
 from . import face_client
 from .auth import admin_api, admin_page, credentials_ok
 from .models import Employee
-from .services import audit, day_summary, record_attendance
+from .services import audit, day_summary, employee_rows, record_attendance
 
 log = logging.getLogger(__name__)
 
@@ -96,8 +96,9 @@ def admin_dashboard(request):
     day = _parse_day(request.GET.get("date"))
     return render(request, "attendance/admin.html", {
         "summary": day_summary(day),
-        "employees": Employee.objects.order_by("-active", "name"),
+        "employees": employee_rows(),
         "today": timezone.localdate().isoformat(),
+        "admin_username": settings.ADMIN_USERNAME,
     })
 
 

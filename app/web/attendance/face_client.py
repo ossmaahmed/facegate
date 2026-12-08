@@ -28,3 +28,16 @@ def verify(image_b64):
 
 def enroll(employee_id, name, image_b64):
     return _post("/enroll", {"employee_id": employee_id, "name": name, "image_b64": image_b64})
+
+
+def health(timeout=1.0):
+    """True when face-service answers its own health check.
+
+    Kept short on purpose: the dashboard asks on every refresh, and a face-service
+    that is down must not hold the page for longer than the check is worth.
+    """
+    try:
+        resp = requests.get(f"{settings.FACE_SERVICE_URL}/health", timeout=timeout)
+    except requests.RequestException:
+        return False
+    return resp.status_code == 200
