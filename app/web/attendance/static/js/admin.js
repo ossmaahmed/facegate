@@ -44,6 +44,8 @@
 
   function statusBadge(row) {
     if (!row.active) return '<span class="badge badge-muted"><span class="dot"></span>Disabled</span>';
+    // Before the account existed the person was not absent, they were not here yet.
+    if (row.not_started) return '<span class="badge badge-muted"><span class="dot"></span>Not yet started</span>';
     if (row.on_leave) return '<span class="badge badge-leave"><span class="dot"></span>On leave</span>';
     if (row.on_break) return '<span class="badge badge-info"><span class="dot"></span>On break</span>';
     if (row.inside && isToday) return '<span class="badge badge-ok"><span class="dot"></span>In</span>';

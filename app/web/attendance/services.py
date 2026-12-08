@@ -576,6 +576,8 @@ def day_summary(day=None):
         .values_list("employee_id", flat=True)
     )
 
+    started = {emp.id: _started_on(emp) for emp in employees}
+
     by_emp = {}
     for record in records:
         by_emp.setdefault(record.employee_id, []).append(record)
@@ -595,6 +597,8 @@ def day_summary(day=None):
             "first_check_in": facts["check_in"],
             "rest_day": not payload["working_day"],
             "on_leave": emp.id in on_leave_ids and not recs,
+            "not_started": (not recs and started.get(emp.id) is not None
+                            and day < started[emp.id]),
             "events": [{"kind": r.kind, "time": _fmt(r.recorded_at)} for r in recs],
             **facts,
         })
@@ -614,6 +618,7 @@ def day_summary(day=None):
         {"employee_id": r["employee_id"], "name": r["name"], "initials": r["initials"],
          "hue": r["hue"]}
         for r in rows if r["active"] and r["records"] == 0 and not r["on_leave"]
+        and not r["not_started"]
     ]
     pending_leave = LeaveRequest.objects.filter(status=LeaveRequest.PENDING).count()
     notifications = []
@@ -770,10 +775,19 @@ def _month_bounds(year, month):
     return first, last
 
 
-def _day_status(facts, payload, day, today, live, leave_state=None):
+def _started_on(employee):
+    """The local date the account was created. Earlier days are not the person's yet."""
+    if employee is None or employee.created_at is None:
+        return None
+    return timezone.localtime(employee.created_at).date()
+
+
+def _day_status(facts, payload, day, today, live, leave_state=None, started_on=None):
     """(label, kind) for one day of an employee's month."""
     if not payload["working_day"]:
         return "Rest day", "rest"
+    if facts["records"] == 0 and started_on is not None and day < started_on:
+        return "Not yet started", "muted"
     if facts["records"] == 0:
         if leave_state == LeaveRequest.APPROVED:
             return "On leave", "leave"
@@ -818,7 +832,8 @@ def day_detail(employee, day, today=None):
         payload = schedule_payload(day)
     facts = _day_facts(recs, timezone.now(), day == today, payload.get("shift_end"))
     leave_state = leave_state_for(employee, day)
-    label, kind = _day_status(facts, payload, day, today, day == today, leave_state)
+    label, kind = _day_status(facts, payload, day, today, day == today, leave_state,
+                              started_on=_started_on(employee))
     return {
         "date": day.isoformat(),
         "label": date_label(day),
@@ -860,6 +875,7 @@ def month_summary(employee, year=None, month=None, searched_day=None):
         elif request_row.status == LeaveRequest.PENDING and request_row.day not in leaves:
             leaves[request_row.day] = LeaveRequest.PENDING
 
+    started_on = _started_on(employee)
     rows = []
     worked_days = 0
     late_days = 0
@@ -873,14 +889,17 @@ def month_summary(employee, year=None, month=None, searched_day=None):
         payload = schedule_payload(day)
         facts = _day_facts(day_recs, timezone.now(), day == today, payload.get("shift_end"))
         leave_state = leaves.get(day)
-        label, kind = _day_status(facts, payload, day, today, day == today, leave_state)
+        label, kind = _day_status(facts, payload, day, today, day == today, leave_state,
+                                  started_on=started_on)
         if day_recs:
             worked_days += 1
         if facts["late_minutes"] > 0:
             late_days += 1
         if leave_state == LeaveRequest.APPROVED and not day_recs:
             leave_days += 1
-        if payload["working_day"] and not day_recs and day <= today and not leave_state == LeaveRequest.APPROVED:
+        if (payload["working_day"] and not day_recs and day <= today
+                and not leave_state == LeaveRequest.APPROVED
+                and (started_on is None or day >= started_on)):
             absent_days += 1
         net_seconds += facts["net_seconds"]
         overtime_seconds += facts["overtime_seconds"]

@@ -1039,3 +1039,82 @@ class EmployeeArchiveTests(TestCase):
     def test_the_archive_needs_the_owner(self):
         self.assertEqual(Client().get("/admin/archive").status_code, 302)
         self.assertEqual(post_json(Client(), f"/api/employees/{self.employee.id}/delete", {}).status_code, 401)
+
+
+class NotStartedTests(TestCase):
+    """A working day before the account existed is not an absence."""
+
+    def setUp(self):
+        self.client = Client()
+        login_owner(self.client)
+        self.today = timezone.localdate()
+
+    def make_hire(self, name, created_on):
+        employee, password = make_employee(name)
+        Employee.objects.filter(pk=employee.pk).update(
+            created_at=timezone.make_aware(dt.datetime.combine(created_on, dt.time(9, 0)))
+        )
+        employee.refresh_from_db()
+        return employee, password
+
+    def test_days_before_the_account_existed_are_not_absent(self):
+        employee, _ = self.make_hire("New Hire", self.today)
+        summary = services.month_summary(employee)
+        earlier = [r for r in summary["days"]
+                   if r["date"] < self.today.isoformat() and r["status_kind"] != "rest"]
+        self.assertTrue(earlier)
+        for row in earlier:
+            self.assertEqual(row["status"], "Not yet started")
+        # Only the day the account exists can be an absence.
+        self.assertEqual(summary["totals"]["absent"], 1 if summary["days"][0]["status_kind"] == "absent" else 0)
+
+    def test_absences_from_the_created_date_onward_are_kept(self):
+        created = dt.date(2026, 11, 10)
+        employee, _ = self.make_hire("Old Hire", created)
+        summary = services.month_summary(employee, 2026, 11)
+        earlier = [r for r in summary["days"] if r["date"] < created.isoformat() and r["status_kind"] != "rest"]
+        later = [r for r in summary["days"] if r["date"] >= created.isoformat() and r["status_kind"] != "rest"]
+        self.assertTrue(earlier)
+        self.assertTrue(later)
+        self.assertTrue(all(r["status"] == "Not yet started" for r in earlier))
+        self.assertTrue(all(r["status"] == "Absent" for r in later))
+
+    def test_a_scan_on_a_day_before_the_account_is_still_shown(self):
+        employee, _ = self.make_hire("New Hire", self.today)
+        yesterday = self.today - dt.timedelta(days=1)
+        AttendanceRecord.objects.create(employee=employee, kind="check_in",
+                                        recorded_at=at(yesterday, 8, 0), score=0.9)
+        summary = services.month_summary(employee)
+        row = next(r for r in summary["days"] if r["date"] == yesterday.isoformat())
+        self.assertNotEqual(row["status"], "Not yet started")
+
+    def test_the_dashboard_does_not_count_them_absent_before_they_existed(self):
+        yesterday = self.today - dt.timedelta(days=1)
+        new_hire, _ = self.make_hire("New Hire", self.today)
+        old_hire, _ = self.make_hire("Old Hire", self.today - dt.timedelta(days=10))
+        data = self.client.get(f"/api/admin/summary?date={yesterday.isoformat()}").json()
+        absent_ids = [row["employee_id"] for row in data["absent"]]
+        self.assertNotIn(new_hire.id, absent_ids)
+        if services.schedule_payload(yesterday)["working_day"]:
+            self.assertIn(old_hire.id, absent_ids)
+            self.assertEqual(data["totals"]["absent"], len(absent_ids))
+
+    def test_the_dashboard_row_says_not_yet_started(self):
+        yesterday = self.today - dt.timedelta(days=1)
+        new_hire, _ = self.make_hire("New Hire", self.today)
+        data = self.client.get(f"/api/admin/summary?date={yesterday.isoformat()}").json()
+        row = next(r for r in data["per_employee"] if r["employee_id"] == new_hire.id)
+        self.assertTrue(row["not_started"])
+
+    def test_the_employee_page_shows_not_yet_started(self):
+        employee, password = self.make_hire("New Hire", self.today)
+        client = Client()
+        client.post("/login", {"username": employee.username, "password": password})
+        self.assertContains(client.get("/me"), "Not yet started")
+
+    def test_the_archive_month_view_shows_not_yet_started(self):
+        employee, _ = self.make_hire("Gone Soon", self.today)
+        AttendanceRecord.objects.create(employee=employee, kind="check_in",
+                                        recorded_at=at(self.today, 8, 0), score=0.9)
+        post_json(self.client, f"/api/employees/{employee.id}/delete", {})
+        self.assertContains(self.client.get(f"/admin/archive/{employee.id}"), "Not yet started")
