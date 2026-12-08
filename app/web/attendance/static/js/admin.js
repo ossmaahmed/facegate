@@ -317,6 +317,8 @@
   const modalUsername = document.getElementById('pw-username');
   const modalValue = document.getElementById('pw-value');
   const modalCopy = document.getElementById('pw-copy');
+  const modalCopyUser = document.getElementById('pw-copy-user');
+  const modalWarn = document.getElementById('pw-warn');
   const modalClose = document.getElementById('pw-close');
   const modalDone = document.getElementById('pw-done');
 
@@ -328,31 +330,41 @@
   function openModal(data) {
     if (!modal) return;
     modalName.textContent = data.name || '';
-    modalUsername.textContent = data.username || '';
+    modalUsername.textContent = data.username || 'no username yet';
     modalValue.textContent = data.password || '';
+    if (modalWarn) {
+      const disabled = data.active === false;
+      modalWarn.textContent = disabled
+        ? 'This account is disabled, so this password will not sign in until you enable it.'
+        : '';
+      modalWarn.hidden = !disabled;
+    }
     modalCopy.textContent = 'Copy';
+    if (modalCopyUser) modalCopyUser.textContent = 'Copy';
     modal.hidden = false;
     modalCopy.focus();
   }
 
-  if (modalCopy) {
-    modalCopy.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(modalValue.textContent || '');
-        modalCopy.textContent = 'Copied';
-        setTimeout(() => { modalCopy.textContent = 'Copy'; }, 1800);
-      } catch (err) {
-        // No clipboard access (or no permission): select the password so it can be copied
-        // with the keyboard instead of pretending it worked.
-        const range = document.createRange();
-        range.selectNodeContents(modalValue);
-        const selection = window.getSelection();
-        selection.removeAllRanges();
-        selection.addRange(range);
-        modalCopy.textContent = 'Press Ctrl+C';
-      }
-    });
+  // Copy what sits next to the button. Without clipboard access the text is selected
+  // instead, so the keyboard can finish the job rather than a silent no-op.
+  async function copyFrom(btn, source) {
+    const text = (source && source.textContent) || '';
+    try {
+      await navigator.clipboard.writeText(text);
+      btn.textContent = 'Copied';
+      setTimeout(() => { btn.textContent = 'Copy'; }, 1800);
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      btn.textContent = 'Press Ctrl+C';
+    }
   }
+
+  if (modalCopy) modalCopy.addEventListener('click', () => copyFrom(modalCopy, modalValue));
+  if (modalCopyUser) modalCopyUser.addEventListener('click', () => copyFrom(modalCopyUser, modalUsername));
   if (modalClose) modalClose.addEventListener('click', closeModal);
   if (modalDone) modalDone.addEventListener('click', closeModal);
   if (modal) {

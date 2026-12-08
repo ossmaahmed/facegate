@@ -217,14 +217,36 @@ def generate_password(groups=3, size=4):
     return "-".join(chunks)
 
 
-def unique_username(name):
+def unique_username(name, exclude_id=None):
     base = re.sub(r"[^a-z0-9]+", ".", (name or "").strip().lower()).strip(".")[:40] or "employee"
     candidate = base
     suffix = 1
-    while Employee.objects.filter(username=candidate).exists():
+    while _username_taken(candidate, exclude_id):
         suffix += 1
         candidate = f"{base}{suffix}"
     return candidate
+
+
+def _username_taken(candidate, exclude_id=None):
+    """Sign-in ignores case, so two usernames that differ only in case are one name."""
+    rows = Employee.objects.filter(username__iexact=candidate)
+    if exclude_id is not None:
+        rows = rows.exclude(id=exclude_id)
+    return rows.exists()
+
+
+def ensure_username(employee):
+    """Give an employee a username if it has none, so a reset hands over both parts.
+
+    Employees created before sign-in existed have no username, and a password alone
+    can never sign in: the reset window would show an empty name next to a new
+    password and the sign-in would keep failing.
+    """
+    if employee.username:
+        return employee.username
+    employee.username = unique_username(employee.name, exclude_id=employee.id)
+    employee.save(update_fields=["username"])
+    return employee.username
 
 
 def create_employee(name):
@@ -237,6 +259,7 @@ def create_employee(name):
 
 
 def reset_password(employee):
+    ensure_username(employee)
     password = generate_password()
     employee.set_password(password)
     employee.save(update_fields=["password"])
@@ -276,6 +299,25 @@ def employee_by_login(username, password):
     if employee is None or not employee.check_password(password):
         return None
     return employee
+
+
+def sign_in_problem(username, password):
+    """Why an employee sign-in did not go through, in words the admin can act on.
+
+    A single 'wrong username or password' hides the three cases an admin actually
+    hits: the account is disabled, the password is not the one on screen, or the
+    username is not one of ours. Staff usernames are not a secret in this app (the
+    admin list shows them), so naming the case saves a reset loop.
+    """
+    lookup = (username or "").strip()
+    if lookup and lookup.lower() != (settings.ADMIN_USERNAME or "").lower():
+        match = Employee.objects.filter(username__iexact=lookup).first()
+        if match is not None:
+            if not match.active:
+                return "That account is disabled. Ask your admin to enable it."
+            return "That password does not match. Ask your admin for a new one."
+        return "No employee has that username. Ask your admin for the one shown with the password."
+    return "Wrong username or password."
 
 
 # ---------- scanning ----------

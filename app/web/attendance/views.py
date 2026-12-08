@@ -34,6 +34,7 @@ from .services import (
     save_schedule,
     schedule_edit_rows,
     schedule_payload,
+    sign_in_problem,
     shift_label,
 )
 
@@ -160,7 +161,7 @@ def employee_login(request):
             audit("login_ok", request)
             return redirect("/admin")
         audit("login_fail", request, detail=username[:60])
-        error = "Wrong username or password."
+        error = sign_in_problem(username, password)
     return render(request, "attendance/employee_login.html", {"error": error})
 
 
@@ -513,4 +514,5 @@ def api_reset_password(request, employee_id):
         "name": employee.name,
         "username": employee.username,
         "password": password,
+        "active": employee.active,
     })

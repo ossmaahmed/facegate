@@ -166,6 +166,7 @@
               <span class="avatar">{{ e.initials }}</span>
               <div class="person-id">
                 <div class="n">{{ e.name }}</div>
+                <div class="u mono">{% if e.username %}{{ e.username }}{% else %}no username yet{% endif %}</div>
                 <span class="badge {% if e.active %}badge-ok{% else %}badge-muted{% endif %}" data-state><span class="dot"></span>{% if e.active %}Active{% else %}Disabled{% endif %}</span>
               </div>
               <div class="row-actions">
@@ -258,9 +259,15 @@
         <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
-    <p class="hint">For <b id="pw-name"></b>. Shown once: copy it now and hand it over. A reset makes a new one.</p>
-    <div class="row-between"><span class="k">Username</span><span class="v mono" id="pw-username"></span></div>
-    <div class="gen-pass" style="margin-top:10px">
+    <p class="hint">For <b id="pw-name"></b>. Shown once: copy both parts now and hand them over. A reset makes a new password.</p>
+    <p class="alert alert-error" id="pw-warn" hidden></p>
+    <div class="cred">
+      <span class="k">Username</span>
+      <span class="mono" id="pw-username"></span>
+      <button class="btn btn-2 btn-sm" id="pw-copy-user" type="button">Copy</button>
+    </div>
+    <div class="cred">
+      <span class="k">Password</span>
       <span class="mono" id="pw-value"></span>
       <button class="btn btn-2 btn-sm" id="pw-copy" type="button">Copy</button>
     </div>

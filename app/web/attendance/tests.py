@@ -165,7 +165,26 @@ class LoginTests(TestCase):
         employee, password = make_employee(active=False)
         response = self.client.post("/login", {"username": employee.username, "password": password})
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "That account is disabled.")
+        self.assertEqual(self.client.get("/me").status_code, 302)
+
+    def test_an_employee_with_no_username_cannot_sign_in_until_a_reset_gives_one(self):
+        """Staff from before sign-in existed had no username; a reset now supplies one."""
+        employee, _ = make_employee()
+        employee.username = None
+        employee.save(update_fields=["username"])
+        wrong = self.client.post("/login", {"username": "sara", "password": "whatever"})
+        self.assertContains(wrong, "No employee has that username.")
+
+    def test_a_wrong_password_says_the_password_is_the_problem(self):
+        employee, password = make_employee()
+        response = self.client.post("/login", {"username": employee.username, "password": "not-it"})
+        self.assertContains(response, "That password does not match.")
+
+    def test_the_owner_typing_a_wrong_password_on_the_employee_page_is_not_told_about_employees(self):
+        response = self.client.post("/login", {"username": "admin", "password": "not-it"})
         self.assertContains(response, "Wrong username or password.")
+        self.assertNotContains(response, "No employee has that username.")
 
     def test_employee_cannot_open_the_owner_dashboard(self):
         employee, password = make_employee()
@@ -246,9 +265,27 @@ class ResetPasswordTests(TestCase):
 
         client = Client()
         old = client.post("/login", {"username": self.employee.username, "password": self.password})
-        self.assertContains(old, "Wrong username or password.")
+        self.assertContains(old, "That password does not match.")
         new = client.post("/login", {"username": self.employee.username, "password": data["password"]})
         self.assertRedirects(new, "/me", fetch_redirect_response=False)
+
+    def test_reset_gives_a_username_to_an_employee_that_has_none(self):
+        """The reset window used to show a new password next to an empty username."""
+        self.employee.username = None
+        self.employee.save(update_fields=["username"])
+        data = post_json(self.client, f"/api/employees/{self.employee.id}/reset-password", {}).json()
+        self.assertTrue(data["username"])
+        self.employee.refresh_from_db()
+        self.assertEqual(self.employee.username, data["username"])
+        client = Client()
+        response = client.post("/login", {"username": data["username"], "password": data["password"]})
+        self.assertRedirects(response, "/me", fetch_redirect_response=False)
+
+    def test_reset_says_when_the_account_is_disabled(self):
+        self.employee.active = False
+        self.employee.save(update_fields=["active"])
+        data = post_json(self.client, f"/api/employees/{self.employee.id}/reset-password", {}).json()
+        self.assertIs(data["active"], False)
 
     def test_reset_needs_the_owner(self):
         self.assertEqual(post_json(Client(), f"/api/employees/{self.employee.id}/reset-password", {}).status_code, 401)
@@ -1028,7 +1065,7 @@ class EmployeeArchiveTests(TestCase):
         post_json(self.client, f"/api/employees/{self.employee.id}/delete", {})
         response = Client().post("/login", {"username": self.username, "password": self.password})
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Wrong username or password.")
+        self.assertContains(response, "No employee has that username.")
 
     def test_a_removed_employee_leaves_the_list_and_the_dashboard(self):
         post_json(self.client, f"/api/employees/{self.employee.id}/delete", {})
