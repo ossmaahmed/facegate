@@ -137,13 +137,13 @@ def admin_login(request):
 def employee_login(request):
     """The employee's own sign-in page.
 
-    Owner credentials typed here still sign the owner in and send them to the dashboard,
-    so an owner who lands on this page is not stranded.
+    It always shows the employee card, even while an owner session is open, so /login
+    and /admin can be used side by side in one browser. Signing in as an employee
+    replaces the session; owner credentials typed here still reach the dashboard, so an
+    owner who lands on this page is not stranded.
     """
     if current_employee(request) is not None:
         return redirect("/me")
-    if is_admin(request):
-        return redirect("/admin")
     error = ""
     if request.method == "POST":
         username = request.POST.get("username", "")
