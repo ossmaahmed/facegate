@@ -157,6 +157,7 @@
           <div class="card-head">
             <div class="card-title">Employees</div>
             <div class="spacer"></div>
+            <a class="btn btn-ghost btn-xs" href="/admin/archive">Archive</a>
             <span class="card-sub">{{ employees|length }} total</span>
           </div>
           <div class="people-mini" id="employee-list">
@@ -171,6 +172,14 @@
                 <button class="icon-btn" type="button" data-reset="{{ e.id }}" data-name="{{ e.name }}"
                         title="New password" aria-label="Reset the password for {{ e.name }}">
                   <svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17 12v3M20 12v3"/></svg>
+                </button>
+                <button class="icon-btn" type="button" data-rename="{{ e.id }}" data-name="{{ e.name }}"
+                        title="Rename" aria-label="Rename {{ e.name }}">
+                  <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 013 3L7 19l-4 1 1-4z"/></svg>
+                </button>
+                <button class="icon-btn" type="button" data-delete="{{ e.id }}" data-name="{{ e.name }}"
+                        title="Delete" aria-label="Delete {{ e.name }}">
+                  <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
                 </button>
                 <button class="btn btn-ghost btn-xs" type="button"
                         data-toggle="{{ e.id }}" data-active="{% if e.active %}1{% else %}0{% endif %}" data-name="{{ e.name }}">

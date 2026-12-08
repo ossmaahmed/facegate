@@ -1,0 +1,58 @@
+{% extends "attendance/base.html" %}
+{% block title %}Archive - FaceGate{% endblock %}
+{% block body_class %}dash{% endblock %}
+{% block shell %}
+<div class="shell">
+  {% include "attendance/_sidebar.html" with active="archive" %}
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">Archive</div>
+        <div class="page-sub">Employees you removed. Their account is closed, their attendance stays.</div>
+      </div>
+      <div class="spacer"></div>
+      <a class="btn btn-2" href="/admin">Back to dashboard</a>
+    </header>
+
+    <div class="content" style="grid-template-columns: minmax(0, 1fr)">
+      <section class="card full">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Removed employees</div>
+            <div class="card-sub">Open any of them to read their old days.</div>
+          </div>
+          <div class="spacer"></div>
+          <span class="card-sub">{{ rows|length }} total</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Removed</th>
+                <th class="right">Days recorded</th>
+                <th class="right">Scans</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for r in rows %}
+              <tr>
+                <td><div class="who"><span class="avatar">{{ r.initials }}</span><span class="who-name">{{ r.name }}</span></div></td>
+                <td class="mono t">{{ r.removed_on }}</td>
+                <td class="mono t right">{{ r.days }}</td>
+                <td class="mono t right">{{ r.records }}</td>
+                <td class="t"><a class="btn btn-ghost btn-xs" href="/admin/archive/{{ r.id }}">Open history</a></td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="5" class="empty">Nobody has been removed.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}

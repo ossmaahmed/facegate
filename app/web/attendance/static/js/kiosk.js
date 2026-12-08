@@ -14,6 +14,8 @@
   const chip = document.getElementById('cam-chip');
   const clockTime = document.getElementById('clock-time');
   const clockDate = document.getElementById('clock-date');
+  const videoEl = document.getElementById('video');
+  const frameEl = document.getElementById('camera-frame');
 
   const OVERLAY_MS = 6500;
   const HINT_READY = 'Stand in front of the camera, look at it and blink once. Scanning starts automatically.';
@@ -37,10 +39,22 @@
           : 'Press Start camera, then stand in front of it. Check-in, break and check-out are recorded automatically.';
       } else {
         hintEl.textContent = HINT_READY;
+        syncFrameAspect();
       }
     },
     onResult: handle,
   });
+
+  /* The frame follows the camera's own shape, so the picture is never stretched or
+     cropped and the guide oval stays centred on the face. */
+  function syncFrameAspect() {
+    if (!frameEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+    frameEl.style.aspectRatio = videoEl.videoWidth + ' / ' + videoEl.videoHeight;
+  }
+
+  videoEl.addEventListener('loadedmetadata', syncFrameAspect);
+  videoEl.addEventListener('resize', syncFrameAspect);
+  syncFrameAspect();
 
   function tickClock() {
     const now = new Date();
@@ -74,6 +88,8 @@
   };
 
   function handle(response, data) {
+    // A scan that was in flight when the camera stopped is not a result.
+    if (!scanner.isRunning()) return;
     if (!response) {
       scanner.setStatus('Camera or network error', 'error');
       hintEl.textContent = data && data.message ? data.message : 'Something went wrong. Please try again.';

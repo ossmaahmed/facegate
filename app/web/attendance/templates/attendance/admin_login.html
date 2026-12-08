@@ -1,6 +1,6 @@
 {% extends "attendance/base.html" %}
 {% load static %}
-{% block title %}Sign in - FaceGate{% endblock %}
+{% block title %}Owner sign in - FaceGate{% endblock %}
 {% block body_class %}login-body{% endblock %}
 {% block shell %}
 <div class="login-wrap">
@@ -32,8 +32,8 @@
 
   <section class="login-form-side">
     <div class="login-card">
-      <h2>Sign in</h2>
-      <p class="lede">Owners manage employees and read the log. Employees see their own month.</p>
+      <h2>Owner sign in</h2>
+      <p class="lede">Manage employees, the schedule and the attendance log.</p>
 
       {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
 
@@ -60,8 +60,6 @@
 
         <button class="btn" type="submit">Sign in</button>
       </form>
-
-      <p class="login-help">Employees: use the username and password your admin gave you.</p>
     </div>
   </section>
 </div>

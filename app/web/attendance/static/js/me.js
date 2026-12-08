@@ -57,7 +57,7 @@
         return;
       }
       if (response.status === 401) {
-        window.location = '/admin/login?next=/me';
+        window.location = '/login?next=/me';
         return;
       }
       if (response.ok && data.match && !data.refused) {
@@ -119,7 +119,7 @@
       submit.disabled = true;
       try {
         const res = await postJSON('/api/leave', { day: day, note: noteInput ? noteInput.value : '' });
-        if (res.status === 401) { window.location = '/admin/login?next=/me'; return; }
+        if (res.status === 401) { window.location = '/login?next=/me'; return; }
         if (!res.ok) {
           if (message) message.textContent = (res.data && res.data.message) || 'That day could not be asked for.';
           submit.disabled = false;

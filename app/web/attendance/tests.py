@@ -105,11 +105,41 @@ class LoginTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
 
-    def test_employee_signs_in_on_the_same_form(self):
+    def test_employee_signs_in_on_their_own_page(self):
         employee, password = make_employee()
-        response = self.client.post("/admin/login", {"username": employee.username, "password": password})
+        response = self.client.post("/login", {"username": employee.username, "password": password})
         self.assertRedirects(response, "/me", fetch_redirect_response=False)
         self.assertEqual(self.client.get("/me").status_code, 200)
+
+    def test_employee_page_renders_on_its_own(self):
+        response = self.client.get("/login")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'name="username"')
+        self.assertContains(response, 'name="password"')
+        # Nothing on the employee page invites anyone to the owner page.
+        self.assertNotContains(response, "/admin")
+
+    def test_owner_page_does_not_invite_employees(self):
+        response = self.client.get("/admin/login")
+        self.assertContains(response, "Owner sign in")
+        self.assertNotContains(response, "/login")
+
+    def test_owner_page_refuses_employee_credentials(self):
+        employee, password = make_employee()
+        response = self.client.post("/admin/login", {"username": employee.username, "password": password})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Wrong username or password.")
+        # Not signed in as either kind of account.
+        self.assertEqual(self.client.get("/admin").status_code, 302)
+        self.assertEqual(self.client.get("/me").status_code, 302)
+
+    def test_owner_credentials_on_the_employee_page_reach_the_dashboard(self):
+        response = self.client.post("/login", ADMIN_LOGIN)
+        self.assertRedirects(response, "/admin", fetch_redirect_response=False)
+
+    def test_a_signed_in_owner_is_sent_away_from_the_employee_page(self):
+        login_owner(self.client)
+        self.assertRedirects(self.client.get("/login"), "/admin", fetch_redirect_response=False)
 
     def test_employee_password_is_not_stored_in_the_clear(self):
         employee, password = make_employee()
@@ -120,13 +150,13 @@ class LoginTests(TestCase):
 
     def test_a_disabled_employee_cannot_sign_in(self):
         employee, password = make_employee(active=False)
-        response = self.client.post("/admin/login", {"username": employee.username, "password": password})
+        response = self.client.post("/login", {"username": employee.username, "password": password})
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Wrong username or password.")
 
     def test_employee_cannot_open_the_owner_dashboard(self):
         employee, password = make_employee()
-        self.client.post("/admin/login", {"username": employee.username, "password": password})
+        self.client.post("/login", {"username": employee.username, "password": password})
         response = self.client.get("/admin")
         self.assertEqual(response.status_code, 302)
         self.assertIn("/admin/login", response["Location"])
@@ -134,7 +164,7 @@ class LoginTests(TestCase):
 
     def test_owner_sign_in_replaces_an_employee_session(self):
         employee, password = make_employee()
-        self.client.post("/admin/login", {"username": employee.username, "password": password})
+        self.client.post("/login", {"username": employee.username, "password": password})
         login_owner(self.client)
         self.assertEqual(self.client.get("/admin").status_code, 200)
         # The employee session is gone, so /me no longer opens.
@@ -142,7 +172,7 @@ class LoginTests(TestCase):
 
     def test_home_sends_a_signed_in_employee_to_their_own_page(self):
         employee, password = make_employee()
-        self.client.post("/admin/login", {"username": employee.username, "password": password})
+        self.client.post("/login", {"username": employee.username, "password": password})
         self.assertRedirects(self.client.get("/"), "/me", fetch_redirect_response=False)
 
 
@@ -202,9 +232,9 @@ class ResetPasswordTests(TestCase):
         self.assertTrue(data["username"])
 
         client = Client()
-        old = client.post("/admin/login", {"username": self.employee.username, "password": self.password})
+        old = client.post("/login", {"username": self.employee.username, "password": self.password})
         self.assertContains(old, "Wrong username or password.")
-        new = client.post("/admin/login", {"username": self.employee.username, "password": data["password"]})
+        new = client.post("/login", {"username": self.employee.username, "password": data["password"]})
         self.assertRedirects(new, "/me", fetch_redirect_response=False)
 
     def test_reset_needs_the_owner(self):
@@ -442,13 +472,13 @@ class VerifyTests(TestCase):
 
     def test_a_signed_in_employee_cannot_scan_for_someone_else(self):
         other, _ = make_employee("Omar Adel")
-        self.client.post("/admin/login", {"username": self.employee.username, "password": self.password})
+        self.client.post("/login", {"username": self.employee.username, "password": self.password})
         response = self.verify({"match": True, "employee_id": other.id, "name": "Omar Adel", "score": 0.9})
         self.assertEqual(response.json()["reason"], "not_you")
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
     def test_an_employee_scanning_their_own_face_is_recorded(self):
-        self.client.post("/admin/login", {"username": self.employee.username, "password": self.password})
+        self.client.post("/login", {"username": self.employee.username, "password": self.password})
         response = self.verify(self.match)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["kind"], "check_in")
@@ -538,12 +568,12 @@ class MyAttendanceTests(TestCase):
         self.today = timezone.localdate()
         self.sara, self.sara_password = make_employee("Sara Hassan")
         self.omar, _ = make_employee("Omar Adel")
-        self.client.post("/admin/login", {"username": self.sara.username, "password": self.sara_password})
+        self.client.post("/login", {"username": self.sara.username, "password": self.sara_password})
 
     def test_page_needs_a_signed_in_employee(self):
         response = Client().get("/me")
         self.assertEqual(response.status_code, 302)
-        self.assertIn("/admin/login", response["Location"])
+        self.assertIn("/login", response["Location"])
 
     def test_page_shows_only_the_signed_in_employee(self):
         AttendanceRecord.objects.create(employee=self.omar, kind="check_in",
@@ -765,7 +795,7 @@ class LeaveTests(TestCase):
         self.today = timezone.localdate()
         self.tomorrow = self.today + dt.timedelta(days=1)
         self.sara, self.password = make_employee("Sara Hassan")
-        self.employee_client.post("/admin/login", {"username": self.sara.username, "password": self.password})
+        self.employee_client.post("/login", {"username": self.sara.username, "password": self.password})
 
     def ask(self, day, note=""):
         return post_json(self.employee_client, "/api/leave", {"day": day.isoformat(), "note": note})
@@ -937,3 +967,75 @@ class NotificationTests(TestCase):
         response = self.client.get("/admin")
         for fragment in ("Notifications", "Leave requests", "Overtime"):
             self.assertContains(response, fragment)
+
+
+class EmployeeArchiveTests(TestCase):
+    """Rename, delete and the archive: the account goes, the history stays."""
+
+    def setUp(self):
+        self.client = Client()
+        login_owner(self.client)
+        self.today = timezone.localdate()
+        self.employee, self.password = make_employee("Sara Hassan")
+        self.username = self.employee.username
+        AttendanceRecord.objects.create(employee=self.employee, kind="check_in",
+                                        recorded_at=at(self.today, 8, 0), score=0.9)
+        AttendanceRecord.objects.create(employee=self.employee, kind="check_out",
+                                        recorded_at=at(self.today, 17, 0), score=0.9)
+
+    def test_rename_changes_the_name_and_keeps_the_history(self):
+        response = post_json(self.client, f"/api/employees/{self.employee.id}/rename", {"name": "Sara Hassan Ali"})
+        self.assertEqual(response.status_code, 200)
+        self.employee.refresh_from_db()
+        self.assertEqual(self.employee.name, "Sara Hassan Ali")
+        self.assertEqual(AttendanceRecord.objects.filter(employee=self.employee).count(), 2)
+        summary = self.client.get("/api/admin/summary").json()
+        self.assertIn("Sara Hassan Ali", [row["name"] for row in summary["per_employee"]])
+
+    def test_rename_needs_a_name_and_the_owner(self):
+        self.assertEqual(
+            post_json(self.client, f"/api/employees/{self.employee.id}/rename", {"name": "   "}).status_code, 400)
+        self.assertEqual(
+            post_json(Client(), f"/api/employees/{self.employee.id}/rename", {"name": "X"}).status_code, 401)
+
+    def test_delete_closes_the_account_and_keeps_the_history(self):
+        response = post_json(self.client, f"/api/employees/{self.employee.id}/delete", {})
+        self.assertEqual(response.status_code, 200)
+        self.employee.refresh_from_db()
+        self.assertIsNotNone(self.employee.deleted_at)
+        self.assertFalse(self.employee.active)
+        self.assertIsNone(self.employee.username)
+        self.assertEqual(AttendanceRecord.objects.filter(employee=self.employee).count(), 2)
+
+    def test_a_removed_employee_cannot_sign_in(self):
+        post_json(self.client, f"/api/employees/{self.employee.id}/delete", {})
+        response = Client().post("/login", {"username": self.username, "password": self.password})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Wrong username or password.")
+
+    def test_a_removed_employee_leaves_the_list_and_the_dashboard(self):
+        post_json(self.client, f"/api/employees/{self.employee.id}/delete", {})
+        rows = self.client.get("/api/employees").json()["employees"]
+        self.assertNotIn(self.employee.id, [row["id"] for row in rows])
+        # Neither today, where they have records, nor a day with none.
+        for day in (self.today.isoformat(), (self.today - dt.timedelta(days=1)).isoformat()):
+            summary = self.client.get(f"/api/admin/summary?date={day}").json()
+            self.assertNotIn(self.employee.id, [row["employee_id"] for row in summary["per_employee"]])
+
+    def test_the_archive_lists_them_and_opens_their_history(self):
+        post_json(self.client, f"/api/employees/{self.employee.id}/delete", {})
+        page = self.client.get("/admin/archive")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Sara Hassan")
+        detail = self.client.get(f"/admin/archive/{self.employee.id}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "Sara Hassan")
+        self.assertContains(detail, "08:00")
+        self.assertContains(detail, "17:00")
+
+    def test_an_active_employee_is_not_in_the_archive(self):
+        self.assertNotContains(self.client.get("/admin/archive"), "Sara Hassan")
+
+    def test_the_archive_needs_the_owner(self):
+        self.assertEqual(Client().get("/admin/archive").status_code, 302)
+        self.assertEqual(post_json(Client(), f"/api/employees/{self.employee.id}/delete", {}).status_code, 401)

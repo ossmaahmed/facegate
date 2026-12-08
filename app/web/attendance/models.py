@@ -5,6 +5,9 @@ from django.db import models
 class Employee(models.Model):
     name = models.CharField(max_length=120)
     active = models.BooleanField(default=True)
+    # Deleting an employee removes the account and its access. The row stays so the
+    # attendance history it owns keeps its name and stays readable.
+    deleted_at = models.DateTimeField(null=True, blank=True)
     embedding = models.BinaryField(null=True, blank=True)  # written by face-service
     created_at = models.DateTimeField(auto_now_add=True)
     # Employee sign-in. The owner account stays in the environment, not in this table,

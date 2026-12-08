@@ -13,6 +13,12 @@ def credentials_ok(username, password):
     return user_ok and pass_ok
 
 
+def next_url(request, fallback):
+    """The ?next= target, but only when it is a path on this site."""
+    nxt = request.GET.get("next", "")
+    return nxt if nxt.startswith("/") and not nxt.startswith("//") else fallback
+
+
 def is_admin(request):
     return request.session.get("is_admin") is True
 
@@ -57,7 +63,7 @@ def employee_page(view):
     @wraps(view)
     def wrapper(request, *args, **kwargs):
         if current_employee(request) is None:
-            return redirect(f"/admin/login?next={quote(request.get_full_path())}")
+            return redirect(f"/login?next={quote(request.get_full_path())}")
         return view(request, *args, **kwargs)
 
     return wrapper

@@ -1,0 +1,37 @@
+{% extends "attendance/base.html" %}
+{% load static %}
+{% block title %}My attendance - FaceGate{% endblock %}
+{% block body_class %}emp-login{% endblock %}
+{% block shell %}
+<div class="emp-shell">
+  <div class="emp-card">
+    <div class="brand">
+      <span class="logo">F</span>
+      <div>
+        <div class="brand-name">FaceGate</div>
+        <div class="brand-sub">My attendance</div>
+      </div>
+    </div>
+
+    <h1 class="emp-title">Sign in to see your month</h1>
+    <p class="emp-lede">Your days, hours and leave requests. The camera at the door records your check-ins, so there is nothing to fill in.</p>
+
+    {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
+
+    <form method="post" class="login-form">
+      {% csrf_token %}
+      <label class="field">
+        <span>Username</span>
+        <input class="input" name="username" type="text" autocomplete="username" required autofocus>
+      </label>
+      <label class="field">
+        <span>Password</span>
+        <input class="input" name="password" type="password" autocomplete="current-password" required>
+      </label>
+      <button class="btn" type="submit">Sign in</button>
+    </form>
+
+    <p class="emp-help">Use the username and password your admin gave you. Forgotten it? Ask your admin to reset it.</p>
+  </div>
+</div>
+{% endblock %}

@@ -243,11 +243,36 @@ def reset_password(employee):
     return password
 
 
+def rename_employee(employee, name):
+    """Change the name on the account. History follows it: records point at the row."""
+    employee.name = name.strip()[:120]
+    employee.save(update_fields=["name"])
+    return employee
+
+
+def delete_employee(employee):
+    """Remove the account and its access; the attendance history stays.
+
+    The sign-in is wiped and the stored face is dropped so the kiosk stops matching
+    this person. The row itself is kept because the records reference it, and deleting
+    them is not something this app ever does.
+    """
+    employee.deleted_at = timezone.now()
+    employee.active = False
+    employee.username = None
+    employee.password = ""
+    employee.embedding = None
+    employee.save(update_fields=["deleted_at", "active", "username", "password", "embedding"])
+    return employee
+
+
 def employee_by_login(username, password):
     """The active employee whose username and password match, or None."""
     if not username or not password:
         return None
-    employee = Employee.objects.filter(username__iexact=username.strip(), active=True).first()
+    employee = Employee.objects.filter(
+        username__iexact=username.strip(), active=True, deleted_at__isnull=True
+    ).first()
     if employee is None or not employee.check_password(password):
         return None
     return employee
@@ -307,7 +332,7 @@ def record_attendance(employee_id, score):
     payload = schedule_payload(local_now.date())
     with transaction.atomic():
         employee = Employee.objects.select_for_update().filter(id=employee_id).first()
-        if employee is None or not employee.active:
+        if employee is None or not employee.active or employee.deleted_at is not None:
             return None, "inactive"
         today = list(
             AttendanceRecord.objects.filter(
@@ -445,12 +470,33 @@ def _day_facts(recs, now, live, shift_end=None):
 
 
 def employee_rows():
-    """Every employee, active first, with what the dashboard list needs."""
+    """Every employee who still has an account, active first, with what the list needs."""
     return [
         {"id": emp.id, "name": emp.name, "initials": _initials(emp.name),
          "active": emp.active, "username": emp.username or ""}
-        for emp in Employee.objects.order_by("-active", "name")
+        for emp in Employee.objects.filter(deleted_at__isnull=True).order_by("-active", "name")
     ]
+
+
+def archived_employees():
+    """Employees whose account was removed, with what the archive list shows.
+
+    Nothing here is purged: the row and every record it owns stay, so the archive can
+    open any of them and read the old attendance.
+    """
+    rows = []
+    for emp in Employee.objects.filter(deleted_at__isnull=False).order_by("-deleted_at", "name"):
+        records = AttendanceRecord.objects.filter(employee=emp)
+        days = {timezone.localtime(ts).date() for ts in records.values_list("recorded_at", flat=True)}
+        rows.append({
+            "id": emp.id,
+            "name": emp.name,
+            "initials": _initials(emp.name),
+            "removed_on": timezone.localtime(emp.deleted_at).strftime("%d %b %Y"),
+            "days": len(days),
+            "records": records.count(),
+        })
+    return rows
 
 
 def system_status(records):
@@ -523,7 +569,8 @@ def day_summary(day=None):
         .select_related("employee")
         .order_by("recorded_at")
     )
-    employees = list(Employee.objects.order_by("name"))
+    # A removed employee leaves the dashboard entirely; their days live in the archive.
+    employees = list(Employee.objects.filter(deleted_at__isnull=True).order_by("name"))
     on_leave_ids = set(
         LeaveRequest.objects.filter(day=day, status=LeaveRequest.APPROVED)
         .values_list("employee_id", flat=True)
@@ -536,7 +583,7 @@ def day_summary(day=None):
     rows = []
     for emp in employees:
         recs = by_emp.get(emp.id, [])
-        if not recs and not emp.active:
+        if not recs and (not emp.active or emp.deleted_at is not None):
             continue  # deactivated with nothing today: not worth a row
         facts = _day_facts(recs, now, live, payload.get("shift_end"))
         rows.append({

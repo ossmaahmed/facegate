@@ -11,7 +11,7 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from . import face_client
-from .auth import admin_api, admin_page, credentials_ok, current_employee, employee_page
+from .auth import admin_api, admin_page, credentials_ok, current_employee, employee_page, is_admin, next_url
 from .models import Employee
 from .services import (
     audit,
@@ -19,6 +19,8 @@ from .services import (
     create_employee,
     day_summary,
     decide_leave,
+    archived_employees,
+    delete_employee,
     employee_by_login,
     employee_leave_rows,
     employee_rows,
@@ -26,6 +28,7 @@ from .services import (
     leave_rows,
     month_summary,
     record_attendance,
+    rename_employee,
     request_leave,
     reset_password,
     save_schedule,
@@ -109,6 +112,13 @@ def enroll_page(request):
 
 @ensure_csrf_cookie
 def admin_login(request):
+    """The owner's own sign-in page.
+
+    Employee logins are refused here on purpose: employees sign in at /login, so an
+    employee who lands on this page cannot get past it.
+    """
+    if is_admin(request):
+        return redirect(next_url(request, "/admin"))
     error = ""
     if request.method == "POST":
         username = request.POST.get("username", "")
@@ -117,17 +127,41 @@ def admin_login(request):
             request.session.flush()
             request.session["is_admin"] = True
             audit("login_ok", request)
-            nxt = request.GET.get("next", "/admin")
-            return redirect(nxt if nxt.startswith("/") and not nxt.startswith("//") else "/admin")
+            return redirect(next_url(request, "/admin"))
+        audit("login_fail", request, detail=username[:60])
+        error = "Wrong username or password."
+    return render(request, "attendance/admin_login.html", {"error": error})
+
+
+@ensure_csrf_cookie
+def employee_login(request):
+    """The employee's own sign-in page.
+
+    Owner credentials typed here still sign the owner in and send them to the dashboard,
+    so an owner who lands on this page is not stranded.
+    """
+    if current_employee(request) is not None:
+        return redirect("/me")
+    if is_admin(request):
+        return redirect("/admin")
+    error = ""
+    if request.method == "POST":
+        username = request.POST.get("username", "")
+        password = request.POST.get("password", "")
         employee = employee_by_login(username, password)
         if employee is not None:
             request.session.flush()
             request.session["employee_id"] = employee.id
             audit("login_employee", request, employee=employee, detail=employee.name)
             return redirect("/me")
+        if credentials_ok(username, password):
+            request.session.flush()
+            request.session["is_admin"] = True
+            audit("login_ok", request)
+            return redirect("/admin")
         audit("login_fail", request, detail=username[:60])
         error = "Wrong username or password."
-    return render(request, "attendance/admin_login.html", {"error": error})
+    return render(request, "attendance/employee_login.html", {"error": error})
 
 
 @require_POST
@@ -372,6 +406,28 @@ def api_enroll(request):
     })
 
 
+@ensure_csrf_cookie
+@admin_page
+def archive_page(request):
+    """Removed employees. Their attendance is never purged, so it stays readable here."""
+    return render(request, "attendance/archive.html", {"rows": archived_employees()})
+
+
+@ensure_csrf_cookie
+@admin_page
+def archive_employee(request, employee_id):
+    employee = Employee.objects.filter(id=employee_id, deleted_at__isnull=False).first()
+    if employee is None:
+        return redirect("/admin/archive")
+    month = _parse_month(request.GET.get("month"))
+    year, month_number = month if month else (None, None)
+    return render(request, "attendance/archive_employee.html", {
+        "employee": employee,
+        "summary": month_summary(employee, year, month_number),
+        "removed_on": timezone.localtime(employee.deleted_at).strftime("%d %b %Y"),
+    })
+
+
 @require_GET
 @admin_api
 def api_summary(request):
@@ -381,7 +437,7 @@ def api_summary(request):
 @require_GET
 @admin_api
 def api_employees(request):
-    rows = Employee.objects.order_by("name").values(
+    rows = Employee.objects.filter(deleted_at__isnull=True).order_by("name").values(
         "id", "name", "active", "created_at", "username"
     )
     return JsonResponse({"employees": list(rows)})
@@ -390,7 +446,7 @@ def api_employees(request):
 @require_POST
 @admin_api
 def api_deactivate(request, employee_id):
-    employee = Employee.objects.filter(id=employee_id).first()
+    employee = Employee.objects.filter(id=employee_id, deleted_at__isnull=True).first()
     if employee is None:
         return JsonResponse({"error": "not_found"}, status=404)
     employee.active = False
@@ -402,13 +458,46 @@ def api_deactivate(request, employee_id):
 @require_POST
 @admin_api
 def api_activate(request, employee_id):
-    employee = Employee.objects.filter(id=employee_id).first()
+    employee = Employee.objects.filter(id=employee_id, deleted_at__isnull=True).first()
     if employee is None:
         return JsonResponse({"error": "not_found"}, status=404)
     employee.active = True
     employee.save(update_fields=["active"])
     audit("activate", request, employee=employee, detail=employee.name)
     return JsonResponse({"ok": True, "active": True})
+
+
+@require_POST
+@admin_api
+def api_rename(request, employee_id):
+    """Change an employee's name. Their history follows the account."""
+    employee = Employee.objects.filter(id=employee_id, deleted_at__isnull=True).first()
+    if employee is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    try:
+        payload = json.loads(request.body or b"{}")
+    except ValueError:
+        return JsonResponse({"error": "bad_json"}, status=400)
+    name = (payload.get("name") or "").strip()
+    if not name:
+        return JsonResponse({"error": "name_required"}, status=400)
+    old = employee.name
+    rename_employee(employee, name)
+    audit("rename", request, employee=employee, detail=f"{old} -> {employee.name}")
+    return JsonResponse({"ok": True, "id": employee.id, "name": employee.name})
+
+
+@require_POST
+@admin_api
+def api_delete(request, employee_id):
+    """Delete an employee: the account and the access go, the attendance history stays."""
+    employee = Employee.objects.filter(id=employee_id, deleted_at__isnull=True).first()
+    if employee is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    name = employee.name
+    delete_employee(employee)
+    audit("delete", request, detail=name)
+    return JsonResponse({"ok": True, "deleted": True})
 
 
 @require_POST

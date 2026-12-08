@@ -49,7 +49,14 @@ window.FaceGate = (function () {
       throw new Error('This browser cannot open a camera. Use Chrome, Edge or Firefox on localhost or HTTPS.');
     }
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } },
+      /* Ask for 720p instead of whatever the browser defaults to: sharper faces at the
+         same inference cost, and a 16:9 picture that matches the kiosk frame. */
+      video: {
+        facingMode: 'user',
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        aspectRatio: { ideal: 16 / 9 },
+      },
       audio: false,
     });
     video.srcObject = stream;

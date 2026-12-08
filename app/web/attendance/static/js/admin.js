@@ -380,6 +380,82 @@
     });
   }
 
+  // Rename and delete sit on each row of the Employees list.
+  if (empList) {
+    empList.addEventListener('click', async (event) => {
+      const rename = event.target.closest('[data-rename]');
+      if (rename) {
+        const person = rename.closest('.person');
+        const nameEl = person && person.querySelector('.n');
+        if (!nameEl || person.querySelector('[data-rename-input]')) return;
+        const input = document.createElement('input');
+        input.className = 'input input-xs';
+        input.setAttribute('data-rename-input', '1');
+        input.value = rename.dataset.name || nameEl.textContent;
+        nameEl.replaceWith(input);
+        input.focus();
+        input.select();
+        let sent = false;
+        const save = async () => {
+          if (sent) return;
+          const name = input.value.trim();
+          if (!name || name === (rename.dataset.name || '')) { window.location.reload(); return; }
+          sent = true;
+          input.disabled = true;
+          try {
+            const res = await postJSON('/api/employees/' + rename.dataset.rename + '/rename', { name: name });
+            if (res.status === 401) { window.location = '/admin/login?next=/admin'; return; }
+            if (!res.ok) {
+              showToast('Could not rename that employee.', null, true);
+              input.disabled = false;
+              sent = false;
+              return;
+            }
+            window.location.reload();
+          } catch (err) {
+            showToast('Network error. The name was not changed.', null, true);
+            input.disabled = false;
+            sent = false;
+          }
+        };
+        input.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); save(); }
+          if (e.key === 'Escape') window.location.reload();
+        });
+        input.addEventListener('blur', () => { if (!sent) save(); });
+        return;
+      }
+
+      const del = event.target.closest('[data-delete]');
+      if (!del || del.disabled) return;
+      if (del.dataset.armed !== '1') {
+        // Two clicks: the bin arms itself first, because this cannot be undone here.
+        del.dataset.armed = '1';
+        del.title = 'Click again to delete';
+        showToast('Click the bin again to delete ' + (del.dataset.name || 'that employee')
+          + '. Their attendance history stays.', null, false);
+        setTimeout(() => {
+          if (del.dataset.armed === '1') { del.dataset.armed = '0'; del.title = 'Delete'; }
+        }, 5000);
+        return;
+      }
+      del.disabled = true;
+      try {
+        const res = await postJSON('/api/employees/' + del.dataset.delete + '/delete', {});
+        if (res.status === 401) { window.location = '/admin/login?next=/admin'; return; }
+        if (!res.ok) {
+          showToast('Could not delete that employee.', null, true);
+          del.disabled = false;
+          return;
+        }
+        window.location.reload();
+      } catch (err) {
+        showToast('Network error. Nothing was deleted.', null, true);
+        del.disabled = false;
+      }
+    });
+  }
+
   if (toastUndo) {
     toastUndo.addEventListener('click', () => {
       const action = undoAction;

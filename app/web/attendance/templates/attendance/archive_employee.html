@@ -1,0 +1,78 @@
+{% extends "attendance/base.html" %}
+{% block title %}{{ employee.name }} - Archive - FaceGate{% endblock %}
+{% block body_class %}dash{% endblock %}
+{% block shell %}
+<div class="shell">
+  {% include "attendance/_sidebar.html" with active="archive" %}
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">{{ employee.name }}</div>
+        <div class="page-sub">Removed {{ removed_on }} <span aria-hidden="true">&middot;</span> account closed, history kept</div>
+      </div>
+      <div class="spacer"></div>
+      {% if summary.can_go_back %}
+      <a class="icon-btn" href="/admin/archive/{{ employee.id }}?month={{ summary.prev }}" aria-label="Previous month"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></a>
+      {% else %}
+      <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span>
+      {% endif %}
+      <span class="month-pill">{{ summary.month_label }}</span>
+      {% if summary.can_go_forward %}
+      <a class="icon-btn" href="/admin/archive/{{ employee.id }}?month={{ summary.next }}" aria-label="Next month"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
+      {% else %}
+      <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+      {% endif %}
+      <a class="btn btn-2" href="/admin/archive">Back to archive</a>
+    </header>
+
+    <div class="content" style="grid-template-columns: minmax(0, 1fr)">
+      <section class="card full">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Attendance</div>
+            <div class="card-sub">Every scan this person made, exactly as it was recorded.</div>
+          </div>
+          <div class="spacer"></div>
+          <span class="card-sub">{{ summary.totals.worked }} day{{ summary.totals.worked|pluralize }} worked</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Day</th>
+                <th>Shift</th>
+                <th>In</th>
+                <th>Break</th>
+                <th>Out</th>
+                <th>Status</th>
+                <th class="right">Net</th>
+                <th class="right">Overtime</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for day in summary.days %}
+              <tr>
+                <td><span class="who-name">{{ day.short }}</span></td>
+                <td class="mono t">{{ day.shift }}</td>
+                <td class="mono t">{{ day.check_in|default:"—" }}</td>
+                <td class="break-cell">{{ day.break_text|default:"—" }}</td>
+                <td class="mono t">{{ day.check_out|default:"—" }}</td>
+                <td><span class="badge badge-{{ day.status_kind }}"><span class="dot"></span>{{ day.status }}</span></td>
+                <td class="mono t right">{{ day.net|default:"—" }}</td>
+                <td class="mono t right">{{ day.overtime|default:"—" }}</td>
+              </tr>
+              {% empty %}
+              <tr><td colspan="8" class="empty">Nothing recorded in this month.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <div class="table-foot">
+          <span>This account is closed: it cannot sign in and does not appear on the dashboard.</span>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}
