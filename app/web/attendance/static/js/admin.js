@@ -21,6 +21,10 @@
   const toast = document.getElementById('toast');
   const toastText = document.getElementById('toast-text');
   const toastUndo = document.getElementById('toast-undo');
+  const notifEl = document.getElementById('notifications');
+  const notifCount = document.getElementById('notif-count');
+  const leaveList = document.getElementById('leave-requests');
+  const leaveCount = document.getElementById('leave-count');
 
   const day = (dateInput && dateInput.value) || new Date().toISOString().slice(0, 10);
   let isToday = true;
@@ -36,12 +40,16 @@
     brand: '<path d="M12 3l8 4v5c0 5-3.5 8-8 9-4.5-1-8-4-8-9V7l8-4z"/>',
     plain: '<path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/>',
   };
+  const BELL = '<path d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 01-3.4 0"/>';
 
   function statusBadge(row) {
     if (!row.active) return '<span class="badge badge-muted"><span class="dot"></span>Disabled</span>';
+    if (row.on_leave) return '<span class="badge badge-leave"><span class="dot"></span>On leave</span>';
+    if (row.on_break) return '<span class="badge badge-info"><span class="dot"></span>On break</span>';
     if (row.inside && isToday) return '<span class="badge badge-ok"><span class="dot"></span>In</span>';
     if (row.inside) return '<span class="badge badge-warn"><span class="dot"></span>No check-out</span>';
     if (row.records) return '<span class="badge badge-out"><span class="dot"></span>Out</span>';
+    if (row.rest_day) return '<span class="badge badge-muted"><span class="dot"></span>Rest day</span>';
     return '<span class="badge badge-warn"><span class="dot"></span>Absent</span>';
   }
 
@@ -51,7 +59,7 @@
 
   function renderLog(rows) {
     if (!rows.length) {
-      logBody.innerHTML = '<tr><td colspan="6" class="empty">No employees yet. <a href="/enroll">Add the first one</a>.</td></tr>';
+      logBody.innerHTML = '<tr><td colspan="7" class="empty">No employees yet. <a href="/enroll">Add the first one</a>.</td></tr>';
       if (rowCountEl) rowCountEl.textContent = '0 employees';
       return;
     }
@@ -64,9 +72,10 @@
         + '<span class="who-name">' + esc(row.name) + '</span>' + late + '</div></td>'
         + '<td>' + statusBadge(row) + '</td>'
         + '<td class="mono t">' + cell(row.check_in) + '</td>'
-        + '<td class="break-cell">' + cell(row.break_label) + '</td>'
+        + '<td class="break-cell">' + cell(row.break_text) + '</td>'
         + '<td class="mono t">' + cell(row.check_out) + '</td>'
         + '<td class="mono t">' + cell(row.net) + '</td>'
+        + '<td class="mono t">' + cell(row.overtime) + '</td>'
         + '</tr>';
     }).join('');
     if (rowCountEl) {
@@ -88,6 +97,48 @@
         + '<div class="feed-time">' + esc(item.time) + '</div>'
         + '</div>';
     }).join('');
+  }
+
+  function renderNotifications(items) {
+    if (!notifEl) return;
+    const list = items || [];
+    if (notifCount) {
+      notifCount.textContent = String(list.length);
+      notifCount.hidden = !list.length;
+    }
+    if (!list.length) {
+      notifEl.innerHTML = '<div class="feed-empty">Nothing needs your attention.</div>';
+      return;
+    }
+    notifEl.innerHTML = list.map((note) => {
+      const tone = ICONS[note.tone] ? note.tone : 'warn';
+      return '<div class="feed-item">'
+        + '<span class="feed-icon ' + tone + '"><svg viewBox="0 0 24 24">' + BELL + '</svg></span>'
+        + '<div class="feed-text"><b>' + esc(note.title) + '</b>'
+        + '<div class="feed-sub">' + esc(note.detail) + '</div></div>'
+        + '<div class="spacer"></div>'
+        + '<div class="feed-time">' + esc(note.time || '') + '</div>'
+        + '</div>';
+    }).join('');
+  }
+
+  function renderLeave(rows) {
+    if (!leaveList) return;
+    const list = rows || [];
+    if (leaveCount) leaveCount.textContent = list.length + (list.length === 1 ? ' waiting' : ' waiting');
+    if (!list.length) {
+      leaveList.innerHTML = '<div class="feed-empty">No requests waiting.</div>';
+      return;
+    }
+    leaveList.innerHTML = list.map((req) => '<div class="leave-item" data-leave="' + Number(req.id) + '">'
+      + '<span class="avatar">' + esc(req.initials) + '</span>'
+      + '<div class="leave-id"><div class="n">' + esc(req.name) + '</div>'
+      + '<div class="leave-meta">' + esc(req.short_label || req.day_label) + (req.note ? ' \u00b7 ' + esc(req.note) : '') + '</div></div>'
+      + '<div class="leave-actions">'
+      + '<button class="btn btn-sm" type="button" data-approve="' + Number(req.id) + '">Approve</button>'
+      + '<button class="btn btn-2 btn-sm" type="button" data-reject="' + Number(req.id) + '">Reject</button>'
+      + '</div>'
+      + '</div>').join('');
   }
 
   function renderStatus(status) {
@@ -207,6 +258,8 @@
       renderStats(summary.totals);
       renderLog(summary.per_employee || []);
       renderFeed(summary.activity);
+      renderNotifications(summary.notifications);
+      renderLeave(summary.leave_requests);
       renderStatus(summary.status);
     } catch (err) {
       refreshFailed = true;
@@ -220,12 +273,110 @@
     });
   }
 
+  if (leaveList) {
+    leaveList.addEventListener('click', async (event) => {
+      const approve = event.target.closest('[data-approve]');
+      const reject = event.target.closest('[data-reject]');
+      const btn = approve || reject;
+      if (!btn || btn.disabled) return;
+      const id = approve ? approve.dataset.approve : reject.dataset.reject;
+      const decision = approve ? 'approve' : 'reject';
+      btn.disabled = true;
+      try {
+        const res = await postJSON('/api/leave/' + id + '/decide', { decision: decision });
+        if (res.status === 401) { window.location = '/admin/login?next=/admin'; return; }
+        if (!res.ok) {
+          showToast('Could not save that answer.', null, true);
+          btn.disabled = false;
+          return;
+        }
+        showToast(res.data.message || 'Saved.');
+        lastPayload = null;
+        refresh();
+      } catch (err) {
+        showToast('Network error. Nothing changed.', null, true);
+        btn.disabled = false;
+      }
+    });
+  }
+
   if (empList) {
     empList.addEventListener('click', (event) => {
       const btn = event.target.closest('[data-toggle]');
       if (!btn || btn.disabled) return;
       const active = btn.dataset.active === '1';
       setActive(btn.dataset.toggle, !active, btn.dataset.name || 'that employee', btn);
+    });
+  }
+
+  // A new password is shown once, in a dialog that stays until it is copied.
+  const modal = document.getElementById('pw-modal');
+  const modalName = document.getElementById('pw-name');
+  const modalUsername = document.getElementById('pw-username');
+  const modalValue = document.getElementById('pw-value');
+  const modalCopy = document.getElementById('pw-copy');
+  const modalClose = document.getElementById('pw-close');
+  const modalDone = document.getElementById('pw-done');
+
+  function closeModal() {
+    if (modal) modal.hidden = true;
+    if (modalValue) modalValue.textContent = '';
+  }
+
+  function openModal(data) {
+    if (!modal) return;
+    modalName.textContent = data.name || '';
+    modalUsername.textContent = data.username || '';
+    modalValue.textContent = data.password || '';
+    modalCopy.textContent = 'Copy';
+    modal.hidden = false;
+    modalCopy.focus();
+  }
+
+  if (modalCopy) {
+    modalCopy.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(modalValue.textContent || '');
+        modalCopy.textContent = 'Copied';
+        setTimeout(() => { modalCopy.textContent = 'Copy'; }, 1800);
+      } catch (err) {
+        // No clipboard access (or no permission): select the password so it can be copied
+        // with the keyboard instead of pretending it worked.
+        const range = document.createRange();
+        range.selectNodeContents(modalValue);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+        modalCopy.textContent = 'Press Ctrl+C';
+      }
+    });
+  }
+  if (modalClose) modalClose.addEventListener('click', closeModal);
+  if (modalDone) modalDone.addEventListener('click', closeModal);
+  if (modal) {
+    modal.addEventListener('click', (event) => {
+      if (event.target === modal) closeModal();
+    });
+  }
+
+  if (empList) {
+    empList.addEventListener('click', async (event) => {
+      const btn = event.target.closest('[data-reset]');
+      if (!btn || btn.disabled) return;
+      btn.disabled = true;
+      try {
+        const res = await postJSON('/api/employees/' + btn.dataset.reset + '/reset-password', {});
+        if (res.status === 401) { window.location = '/admin/login?next=/admin'; return; }
+        if (!res.ok) {
+          showToast('Could not reset that password.', null, true);
+          return;
+        }
+        openModal(res.data);
+      } catch (err) {
+        showToast('Network error. No new password was made.', null, true);
+      } finally {
+        btn.disabled = false;
+      }
     });
   }
 

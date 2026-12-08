@@ -30,6 +30,24 @@
     previewWrap.hidden = false;
   }
 
+  function showCreated(data) {
+    const box = document.getElementById('created');
+    if (!box) return;
+    document.getElementById('created-username').textContent = data.username || '';
+    document.getElementById('created-password').textContent = data.password || '';
+    box.hidden = false;
+    const copy = document.getElementById('created-copy');
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(data.password || '');
+        copy.textContent = 'Copied';
+        setTimeout(() => { copy.textContent = 'Copy password'; }, 1800);
+      } catch (err) {
+        copy.textContent = 'Select and copy it';
+      }
+    };
+  }
+
   function setBusy(busy, label) {
     submitting = busy;
     captureBtn.disabled = busy || !cameraReady;
@@ -51,6 +69,7 @@
       const res = await postJSON('/api/enroll', { name, image_b64: imageB64 });
       if (res.ok) {
         setStatus('Saved ' + res.data.name + '. They can check in at the kiosk now.', 'ok');
+        showCreated(res.data);
         nameInput.value = '';
         nameInput.focus();
       } else if (res.status === 401) {

@@ -1,8 +1,5 @@
-/* Kiosk screen: continuous scanning, one clear outcome per state. */
+/* Kiosk screen: the camera runs until someone stops it, and every outcome is clear. */
 (function () {
-  const { startCamera, captureFrame, postJSON, esc, sleep } = window.FaceGate;
-
-  const video = document.getElementById('video');
   const overlay = document.getElementById('result');
   const card = document.getElementById('result-card');
   const avatarEl = document.getElementById('result-avatar');
@@ -12,22 +9,38 @@
   const statusEl = document.getElementById('camera-status');
   const hintEl = document.getElementById('hint');
   const scanBtn = document.getElementById('scan');
+  const startBtn = document.getElementById('start-camera');
+  const stopBtn = document.getElementById('stop-camera');
+  const chip = document.getElementById('cam-chip');
   const clockTime = document.getElementById('clock-time');
   const clockDate = document.getElementById('clock-date');
 
-  const SCAN_INTERVAL_MS = 2200;
   const OVERLAY_MS = 6500;
+  const HINT_READY = 'Stand in front of the camera, look at it and blink once. Scanning starts automatically.';
 
-  let busy = false;
-  let paused = false;
-  let cameraReady = false;
   let overlayTimer = null;
-  let lastNoMatchShownAt = 0;
 
-  function setStatus(text, state) {
-    statusEl.textContent = text;
-    statusEl.dataset.state = state || 'idle';
-  }
+  const scanner = window.FaceGateScanner.mount({
+    video: document.getElementById('video'),
+    statusEl: statusEl,
+    stopAfterResult: false,
+    onState: (state, reason) => {
+      const on = state === 'on';
+      startBtn.hidden = on;
+      stopBtn.hidden = !on;
+      scanBtn.hidden = !on;
+      chip.hidden = !on;
+      if (!on) {
+        scanner.setStatus('Camera off', 'idle');
+        hintEl.textContent = reason === 'idle'
+          ? 'The camera stopped after two minutes without a scan. Press Start camera when the next person arrives.'
+          : 'Press Start camera, then stand in front of it. Check-in, break and check-out are recorded automatically.';
+      } else {
+        hintEl.textContent = HINT_READY;
+      }
+    },
+    onResult: handle,
+  });
 
   function tickClock() {
     const now = new Date();
@@ -38,15 +51,14 @@
   function hideOverlay() {
     clearTimeout(overlayTimer);
     overlay.hidden = true;
-    paused = false;
+    scanner.pause(false);
   }
 
   function showOverlay(kind, options) {
-    paused = true;
+    scanner.pause(true);
     clearTimeout(overlayTimer);
     card.className = 'result-card' + (kind === 'ok' ? '' : ' ' + kind);
     avatarEl.textContent = options.initials || '!';
-    avatarEl.style.setProperty('--h', options.hue == null ? 220 : options.hue);
     titleEl.textContent = options.title;
     lineEl.textContent = options.line || '';
     metaEl.textContent = options.meta || '';
@@ -54,30 +66,50 @@
     overlayTimer = setTimeout(hideOverlay, OVERLAY_MS);
   }
 
-  function handle(response) {
-    const data = response.data || {};
+  const VERBS = {
+    check_in: 'Checked in',
+    break_start: 'Break started',
+    break_end: 'Break ended',
+    check_out: 'Checked out',
+  };
+
+  function handle(response, data) {
+    if (!response) {
+      scanner.setStatus('Camera or network error', 'error');
+      hintEl.textContent = data && data.message ? data.message : 'Something went wrong. Please try again.';
+      return;
+    }
+
+    if (response.ok && data.match && data.refused) {
+      // Nothing was written: this person already finished their day.
+      scanner.setStatus('Done for today', 'warn');
+      showOverlay('warn', {
+        initials: window.FaceGate.initials(data.name || ''),
+        title: data.name || 'Done',
+        line: data.message || 'You are done for the day. See you tomorrow.',
+        meta: 'Nothing was recorded.',
+      });
+      return;
+    }
 
     if (response.ok && data.match) {
-      const checkedIn = data.kind === 'check_in';
-      const verb = data.duplicate
-        ? 'Already recorded'
-        : checkedIn ? 'Checked in' : 'Checked out';
       const bits = [];
       if (data.duplicate) bits.push('Last scan was a moment ago, nothing changed.');
-      if (data.late) bits.push('Marked as a late arrival.');
+      if (data.late_minutes) bits.push('Marked late by ' + data.late_minutes + ' min.');
+      const verb = VERBS[data.kind] || 'Recorded';
+      const line = data.duplicate ? 'Already recorded at ' + data.time : verb + ' at ' + data.time;
       showOverlay('ok', {
         initials: window.FaceGate.initials(data.name),
-        hue: window.FaceGate.hue(data.name),
-        title: 'Welcome, ' + (data.name || ''),
-        line: verb + ' at ' + data.time,
+        title: (data.kind === 'check_out' ? 'See you tomorrow, ' : 'Welcome, ') + (data.name || ''),
+        line: line,
         meta: bits.join(' '),
       });
-      setStatus('Recorded', 'ok');
+      scanner.setStatus('Recorded', 'ok');
       return;
     }
 
     if (response.status === 502 || data.reason === 'face_service_down') {
-      setStatus('Face service unavailable', 'error');
+      scanner.setStatus('Face service unavailable', 'error');
       hintEl.textContent = 'The recognition service is not responding. Starting it again usually fixes this.';
       showOverlay('fail', {
         initials: '!',
@@ -90,90 +122,52 @@
 
     switch (data.reason) {
       case 'no_face':
-        setStatus('Looking for a face…', 'idle');
-        hintEl.textContent = 'Stand in front of the camera and look straight at it. Scanning starts automatically.';
+        scanner.setStatus('Looking for a face', 'idle');
+        hintEl.textContent = HINT_READY;
         break;
       case 'no_employees':
-        setStatus('Nobody enrolled yet', 'warn');
+        scanner.setStatus('Nobody enrolled yet', 'warn');
         hintEl.textContent = 'No one has been enrolled, so there is nothing to match against.';
         showOverlay('warn', {
           initials: '?',
           title: 'No one is enrolled yet',
           line: 'Add the first employee from the admin dashboard.',
-          meta: 'Sign in, open “Add employee”, and capture a photo.',
+          meta: 'Sign in, open Add employee, and capture a photo.',
         });
         break;
+      case 'no_blink':
+        scanner.setStatus('Blink to confirm', 'warn');
+        hintEl.textContent = 'Hold still and blink once. A printed photo cannot blink.';
+        break;
       case 'inactive':
-        setStatus('Access disabled', 'warn');
+        scanner.setStatus('Access disabled', 'warn');
         showOverlay('warn', {
           initials: window.FaceGate.initials(data.name || ''),
-          hue: window.FaceGate.hue(data.name || ''),
           title: data.name || 'Employee',
           line: 'This employee is disabled, so nothing was recorded.',
           meta: 'Re-enable them from the admin dashboard.',
         });
         break;
       case 'no_match':
-      default: {
-        setStatus('Not recognised', 'warn');
+      default:
+        scanner.setStatus('Not recognised', 'warn');
         hintEl.textContent = 'Not recognised. Move a little closer and keep your face in the oval.';
-        const now = Date.now();
-        if (now - lastNoMatchShownAt > 10000) {
-          lastNoMatchShownAt = now;
-          showOverlay('warn', {
-            initials: '?',
-            title: 'Not recognised',
-            line: 'That face is not enrolled, or the photo is unclear.',
-            meta: 'Try again, or ask the owner to add you.',
-          });
-        }
+        showOverlay('warn', {
+          initials: '?',
+          title: 'Not recognised',
+          line: 'That face is not enrolled, or the photo is unclear.',
+          meta: 'Try again, or ask the owner to add you.',
+        });
         break;
-      }
-    }
-  }
-
-  async function scan() {
-    if (busy || paused || !cameraReady) return;
-    busy = true;
-    scanBtn.disabled = true;
-    try {
-      const frame = captureFrame(video);
-      const response = await postJSON('/api/verify', { image_b64: frame });
-      handle(response);
-    } catch (err) {
-      setStatus('Camera or network error', 'error');
-      hintEl.textContent = err && err.message ? err.message : 'Something went wrong. Please try again.';
-    } finally {
-      busy = false;
-      scanBtn.disabled = false;
-    }
-  }
-
-  async function loop() {
-    while (true) {
-      if (!document.hidden) await scan();
-      await sleep(SCAN_INTERVAL_MS);
-    }
-  }
-
-  async function boot() {
-    try {
-      await startCamera(video);
-      cameraReady = true;
-      setStatus('Camera ready', 'ok');
-      hintEl.textContent = 'Stand in front of the camera and look straight at it. Scanning starts automatically.';
-      loop();
-    } catch (err) {
-      cameraReady = false;
-      setStatus('Camera unavailable', 'error');
-      hintEl.textContent = (err && err.message ? err.message : 'Could not open the camera.')
-        + ' Allow camera access, then reload the page.';
     }
   }
 
   overlay.addEventListener('click', hideOverlay);
-  scanBtn.addEventListener('click', () => { hideOverlay(); scan(); });
+  startBtn.addEventListener('click', () => scanner.start());
+  stopBtn.addEventListener('click', () => scanner.stop('manual'));
+  scanBtn.addEventListener('click', () => { hideOverlay(); scanner.scan(); });
+
   setInterval(tickClock, 1000);
   tickClock();
-  boot();
+  scanner.start();
 })();

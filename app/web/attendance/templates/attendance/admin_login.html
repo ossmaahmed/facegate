@@ -1,24 +1,80 @@
 {% extends "attendance/base.html" %}
-{% block title %}Owner login - FaceGate{% endblock %}
-{% block body_class %}login-page{% endblock %}
-{% block content %}
-<div class="login-card">
-  <span class="mark mark-lg">F</span>
-  <h1>Owner login</h1>
-  <p class="subtitle">Sign in to add employees and read the attendance log.</p>
-  {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
-  <form method="post" class="login-form">
-    {% csrf_token %}
-    <label class="field">
-      <span>Username</span>
-      <input name="username" type="text" autocomplete="username" required autofocus>
-    </label>
-    <label class="field">
-      <span>Password</span>
-      <input name="password" type="password" autocomplete="current-password" required>
-    </label>
-    <button class="btn btn-block" type="submit">Sign in</button>
-  </form>
-  <p class="fineprint">Credentials come from <code>ADMIN_USERNAME</code> and <code>ADMIN_PASSWORD</code> in <code>.env</code>.</p>
+{% load static %}
+{% block title %}Sign in - FaceGate{% endblock %}
+{% block body_class %}login-body{% endblock %}
+{% block shell %}
+<div class="login-wrap">
+
+  <section class="login-brand">
+    <div class="brand">
+      <span class="logo">F</span>
+      <div>
+        <div class="brand-name">FaceGate</div>
+        <div class="brand-sub">Attendance</div>
+      </div>
+    </div>
+
+    <div class="login-head">
+      <h1>Attendance that records itself.</h1>
+      <p>Face check-in for teams that arrive at a door, not at a spreadsheet. One camera at the entrance, one dashboard for the day.</p>
+      <div class="login-points">
+        <div class="login-point"><span class="tick"><svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg></span>Check-in in under a second</div>
+        <div class="login-point"><span class="tick"><svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg></span>Runs on your own network, no cloud account</div>
+        <div class="login-point"><span class="tick"><svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg></span>Only face embeddings are stored, never photos</div>
+      </div>
+    </div>
+
+    <div class="login-foot">
+      <span>FaceGate 1.0</span>
+      <span>Authorized staff only</span>
+    </div>
+  </section>
+
+  <section class="login-form-side">
+    <div class="login-card">
+      <h2>Sign in</h2>
+      <p class="lede">Owners manage employees and read the log. Employees see their own month.</p>
+
+      {% if error %}<p class="alert alert-error">{{ error }}</p>{% endif %}
+
+      <form method="post" class="login-form">
+        {% csrf_token %}
+        <label class="field">
+          <span>Username</span>
+          <span class="input-icon">
+            <svg viewBox="0 0 24 24"><path d="M20 21a8 8 0 10-16 0"/><circle cx="12" cy="8" r="4"/></svg>
+            <input class="input" name="username" type="text" autocomplete="username" required autofocus>
+          </span>
+        </label>
+
+        <label class="field">
+          <span>Password</span>
+          <span class="input-icon" style="position:relative">
+            <svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="10" rx="2"/><path d="M8 10V7a4 4 0 018 0v3"/></svg>
+            <input class="input" id="password" name="password" type="password" autocomplete="current-password" required style="padding-right:38px">
+            <span class="pw-toggle" id="pw-toggle" role="button" tabindex="0" aria-label="Show password">
+              <svg viewBox="0 0 24 24"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.6"/></svg>
+            </span>
+          </span>
+        </label>
+
+        <button class="btn" type="submit">Sign in</button>
+      </form>
+
+      <p class="login-help">Employees: use the username and password your admin gave you.</p>
+    </div>
+  </section>
 </div>
 {% endblock %}
+{% block scripts %}<script>
+(function () {
+  var input = document.getElementById('password');
+  var toggle = document.getElementById('pw-toggle');
+  if (!input || !toggle) return;
+  toggle.addEventListener('click', function () {
+    var showing = input.type === 'text';
+    input.type = showing ? 'password' : 'text';
+    toggle.setAttribute('aria-label', showing ? 'Show password' : 'Hide password');
+  });
+})();
+</script>{% endblock %}

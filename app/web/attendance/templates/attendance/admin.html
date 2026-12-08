@@ -5,35 +5,7 @@
 {% block shell %}
 <div class="shell">
 
-  <aside class="sidebar">
-    <div class="brand">
-      <span class="logo">F</span>
-      <div>
-        <div class="brand-name">FaceGate</div>
-        <div class="brand-sub">Attendance</div>
-      </div>
-    </div>
-
-    <nav class="nav">
-      <div class="nav-label">Workspace</div>
-      <a class="active" href="/admin"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
-      <a href="/kiosk"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 012-2h2M20 8V6a2 2 0 00-2-2h-2M4 16v2a2 2 0 002 2h2M20 16v2a2 2 0 01-2 2h-2"/><circle cx="12" cy="12" r="3.2"/></svg>Kiosk</a>
-      <a href="/enroll"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>Add employee</a>
-    </nav>
-
-    <div class="sidebar-foot">
-      <div class="user">
-        <span class="avatar avatar-lg">{{ admin_username|slice:":2"|upper }}</span>
-        <div class="user-meta">
-          <div class="user-name">{{ admin_username }}</div>
-          <div class="user-role">Owner</div>
-        </div>
-      </div>
-      <form class="logout-form" method="post" action="/admin/logout">{% csrf_token %}
-        <button type="submit"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>Log out</button>
-      </form>
-    </div>
-  </aside>
+  {% include "attendance/_sidebar.html" with active="dashboard" %}
 
   <div class="main">
     <header class="topbar">
@@ -71,7 +43,7 @@
         <div class="card stat">
           <div class="stat-top"><span class="dot"></span><span class="stat-label">Absent</span></div>
           <div class="stat-value num" data-stat="absent">{{ summary.totals.absent }}</div>
-          <div class="stat-foot">no scan recorded</div>
+          <div class="stat-foot">no scan recorded{% if summary.totals.on_leave %} &middot; <b>{{ summary.totals.on_leave }}</b> on leave{% endif %}</div>
         </div>
         <div class="card stat">
           <div class="stat-top"><span class="dot dot-brand"></span><span class="stat-label">Employees</span></div>
@@ -92,7 +64,7 @@
             <table class="table">
               <thead>
                 <tr>
-                  <th>Employee</th><th>Status</th><th>Check-in</th><th>Break</th><th>Check-out</th><th>Net hours</th>
+                  <th>Employee</th><th>Status</th><th>Check-in</th><th>Break</th><th>Check-out</th><th>Net hours</th><th>Overtime</th>
                 </tr>
               </thead>
               <tbody id="log-body">
@@ -107,18 +79,22 @@
                   </td>
                   <td>
                     {% if not r.active %}<span class="badge badge-muted"><span class="dot"></span>Disabled</span>
+                    {% elif r.on_leave %}<span class="badge badge-leave"><span class="dot"></span>On leave</span>
+                    {% elif r.on_break %}<span class="badge badge-info"><span class="dot"></span>On break</span>
                     {% elif r.inside and summary.is_today %}<span class="badge badge-ok"><span class="dot"></span>In</span>
                     {% elif r.inside %}<span class="badge badge-warn"><span class="dot"></span>No check-out</span>
                     {% elif r.records %}<span class="badge badge-out"><span class="dot"></span>Out</span>
+                    {% elif r.rest_day %}<span class="badge badge-muted"><span class="dot"></span>Rest day</span>
                     {% else %}<span class="badge badge-warn"><span class="dot"></span>Absent</span>{% endif %}
                   </td>
                   <td class="mono t">{{ r.check_in|default:"—" }}</td>
-                  <td class="break-cell">{{ r.break_label|default:"—" }}</td>
+                  <td class="break-cell">{{ r.break_text|default:"—" }}</td>
                   <td class="mono t">{{ r.check_out|default:"—" }}</td>
                   <td class="mono t">{{ r.net|default:"—" }}</td>
+                  <td class="mono t">{{ r.overtime|default:"—" }}</td>
                 </tr>
                 {% empty %}
-                <tr><td colspan="6" class="empty">No employees yet. <a href="/enroll">Add the first one</a>.</td></tr>
+                <tr><td colspan="7" class="empty">No employees yet. <a href="/enroll">Add the first one</a>.</td></tr>
                 {% endfor %}
               </tbody>
             </table>
@@ -132,6 +108,26 @@
       </div>
 
       <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <div class="card-title">Notifications</div>
+            <div class="spacer"></div>
+            <span class="badge badge-warn" id="notif-count"{% if not summary.notifications %} hidden{% endif %}>{{ summary.notifications|length }}</span>
+          </div>
+          <div class="feed" id="notifications">
+            {% for note in summary.notifications %}
+            <div class="feed-item">
+              <span class="feed-icon {{ note.tone }}"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 01-3.4 0"/></svg></span>
+              <div class="feed-text"><b>{{ note.title }}</b><div class="feed-sub">{{ note.detail }}</div></div>
+              <div class="spacer"></div>
+              <div class="feed-time">{{ note.time }}</div>
+            </div>
+            {% empty %}
+            <div class="feed-empty">Nothing needs your attention.</div>
+            {% endfor %}
+          </div>
+        </section>
+
         <section class="card">
           <div class="card-head">
             <div class="card-title">Live activity</div>
@@ -171,13 +167,44 @@
                 <div class="n">{{ e.name }}</div>
                 <span class="badge {% if e.active %}badge-ok{% else %}badge-muted{% endif %}" data-state><span class="dot"></span>{% if e.active %}Active{% else %}Disabled{% endif %}</span>
               </div>
-              <button class="btn btn-ghost btn-xs" type="button"
-                      data-toggle="{{ e.id }}" data-active="{% if e.active %}1{% else %}0{% endif %}" data-name="{{ e.name }}">
-                {% if e.active %}Disable{% else %}Enable{% endif %}
-              </button>
+              <div class="row-actions">
+                <button class="icon-btn" type="button" data-reset="{{ e.id }}" data-name="{{ e.name }}"
+                        title="New password" aria-label="Reset the password for {{ e.name }}">
+                  <svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17 12v3M20 12v3"/></svg>
+                </button>
+                <button class="btn btn-ghost btn-xs" type="button"
+                        data-toggle="{{ e.id }}" data-active="{% if e.active %}1{% else %}0{% endif %}" data-name="{{ e.name }}">
+                  {% if e.active %}Disable{% else %}Enable{% endif %}
+                </button>
+              </div>
             </div>
             {% empty %}
             <div class="feed-empty">No employees yet. <a href="/enroll">Add the first one</a>.</div>
+            {% endfor %}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div class="card-title">Leave requests</div>
+            <div class="spacer"></div>
+            <span class="card-sub" id="leave-count">{{ leave_requests|length }} waiting</span>
+          </div>
+          <div class="leave-list" id="leave-requests">
+            {% for req in leave_requests %}
+            <div class="leave-item" data-leave="{{ req.id }}">
+              <span class="avatar">{{ req.initials }}</span>
+              <div class="leave-id">
+                <div class="n">{{ req.name }}</div>
+                <div class="leave-meta">{{ req.short_label }}{% if req.note %} &middot; {{ req.note }}{% endif %}</div>
+              </div>
+              <div class="leave-actions">
+                <button class="btn btn-sm" type="button" data-approve="{{ req.id }}">Approve</button>
+                <button class="btn btn-2 btn-sm" type="button" data-reject="{{ req.id }}">Reject</button>
+              </div>
+            </div>
+            {% empty %}
+            <div class="feed-empty">No requests waiting.</div>
             {% endfor %}
           </div>
         </section>
@@ -213,5 +240,26 @@
   <span id="toast-text"></span>
   <button class="undo" id="toast-undo" type="button">Undo</button>
 </div>
+
+<div class="modal" id="pw-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pw-title">
+    <div class="modal-head">
+      <h2 id="pw-title">New password</h2>
+      <button class="icon-btn" id="pw-close" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <p class="hint">For <b id="pw-name"></b>. Shown once: copy it now and hand it over. A reset makes a new one.</p>
+    <div class="row-between"><span class="k">Username</span><span class="v mono" id="pw-username"></span></div>
+    <div class="gen-pass" style="margin-top:10px">
+      <span class="mono" id="pw-value"></span>
+      <button class="btn btn-2 btn-sm" id="pw-copy" type="button">Copy</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="pw-done" type="button">Done</button>
+    </div>
+  </div>
+</div>
+
 {% endblock %}
 {% block scripts %}<script src="{% static 'js/admin.js' %}"></script>{% endblock %}

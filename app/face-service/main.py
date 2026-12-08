@@ -12,6 +12,7 @@ from pydantic import BaseModel
 
 import db
 from backend import load_backend
+from liveness import detect_blink
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("face-service")
@@ -51,6 +52,10 @@ class EnrollIn(BaseModel):
 
 class VerifyIn(BaseModel):
     image_b64: str
+
+
+class LivenessIn(BaseModel):
+    frames: list[str]
 
 
 def _decode(image_b64: str) -> bytes:
@@ -136,6 +141,30 @@ def verify(body: VerifyIn):
         (time.perf_counter() - start) * 1000,
     )
     return result
+
+
+MAX_LIVENESS_FRAMES = int(os.environ.get("LIVENESS_MAX_FRAMES", "12"))
+
+
+@app.post("/liveness")
+def liveness(body: LivenessIn):
+    """Does this burst of frames contain a blink?"""
+    frames = body.frames[:MAX_LIVENESS_FRAMES]
+    ratios = []
+    for frame in frames:
+        try:
+            ratios.append(state["backend"].eye_ratio(_decode(frame)))
+        except HTTPException:
+            ratios.append(None)
+    seen = sum(1 for ratio in ratios if ratio is not None)
+    blink = detect_blink(ratios)
+    log.info("liveness blink=%s frames=%s seen=%s", blink, len(frames), seen)
+    return {
+        "blink": blink,
+        "frames": len(frames),
+        "seen": seen,
+        "ratios": [None if ratio is None else round(ratio, 3) for ratio in ratios],
+    }
 
 
 @app.get("/metrics")

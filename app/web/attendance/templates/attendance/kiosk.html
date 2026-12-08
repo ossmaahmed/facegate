@@ -5,7 +5,9 @@
 {% block shell %}
 <div class="kiosk-shell">
   <header class="kiosk-bar">
-    <div class="kiosk-brand"><span class="pulse"></span><span>FaceGate</span></div>
+    <div class="kiosk-brand"><span class="logo">F</span><span class="brand-name">FaceGate</span></div>
+    <span class="kiosk-tag"><span class="dot"></span>Entrance kiosk</span>
+    {% if break_window %}<span class="kiosk-tag">Break {{ break_window }}</span>{% endif %}
     <div class="kiosk-clock">
       <span id="clock-time">--:--</span>
       <span id="clock-date"></span>
@@ -17,13 +19,21 @@
       <video id="video" autoplay playsinline muted></video>
       <div class="camera-vignette"></div>
       <div class="face-guide" id="face-guide"></div>
-      <div class="camera-status" id="camera-status" data-state="idle">Starting camera&hellip;</div>
+      <div class="camera-status" id="camera-status" data-state="idle">Camera off</div>
     </div>
-    <p class="kiosk-hint" id="hint">Stand in front of the camera and look straight at it. Scanning starts automatically.</p>
+    <p class="kiosk-hint" id="hint">Starting the camera, then stand in front of it. Check-in, break and check-out are recorded automatically.</p>
   </main>
 
   <footer class="kiosk-bar kiosk-foot">
-    <button id="scan" class="btn btn-ghost" type="button">Scan now</button>
+    <div class="step"><span class="n">1</span>Stand in the frame</div>
+    <div class="step"><span class="n">2</span>Look straight ahead</div>
+    <div class="step"><span class="n">3</span>Blink once</div>
+    <div class="kiosk-actions">
+      <span class="kiosk-cam" id="cam-chip" hidden><span class="dot"></span>Camera on <span aria-hidden="true">&middot;</span> stops after 2 min idle</span>
+      <button class="kiosk-ghost" id="start-camera" type="button" hidden><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/></svg>Start camera</button>
+      <button class="kiosk-ghost" id="stop-camera" type="button" hidden><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/><path d="M3.5 20.5l17-17"/></svg>Stop camera</button>
+      <button class="kiosk-scan" id="scan" type="button" hidden><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 012-2h2M20 8V6a2 2 0 00-2-2h-2M4 16v2a2 2 0 002 2h2M20 16v2a2 2 0 01-2 2h-2"/><circle cx="12" cy="12" r="3.2"/></svg>Scan now</button>
+    </div>
   </footer>
 </div>
 
@@ -36,4 +46,4 @@
   </div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/kiosk.js' %}"></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/scanner.js' %}"></script><script src="{% static 'js/kiosk.js' %}"></script>{% endblock %}

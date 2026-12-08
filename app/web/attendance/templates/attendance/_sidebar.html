@@ -1,0 +1,30 @@
+<aside class="sidebar">
+  <div class="brand">
+    <span class="logo">F</span>
+    <div>
+      <div class="brand-name">FaceGate</div>
+      <div class="brand-sub">Attendance</div>
+    </div>
+  </div>
+
+  <nav class="nav">
+    <div class="nav-label">Workspace</div>
+    <a class="{% if active == 'dashboard' %}active{% endif %}" href="/admin"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>Dashboard</a>
+    <a class="{% if active == 'schedule' %}active{% endif %}" href="/schedule"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>Schedule</a>
+    <a class="{% if active == 'kiosk' %}active{% endif %}" href="/kiosk"><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 012-2h2M20 8V6a2 2 0 00-2-2h-2M4 16v2a2 2 0 002 2h2M20 16v2a2 2 0 01-2 2h-2"/><circle cx="12" cy="12" r="3.2"/></svg>Kiosk</a>
+    <a class="{% if active == 'enroll' %}active{% endif %}" href="/enroll"><svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 00-4-4H6a4 4 0 00-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>Add employee</a>
+  </nav>
+
+  <div class="sidebar-foot">
+    <div class="user">
+      <span class="avatar avatar-lg">{{ admin_username|slice:":2"|upper }}</span>
+      <div class="user-meta">
+        <div class="user-name">{{ admin_username }}</div>
+        <div class="user-role">Owner</div>
+      </div>
+    </div>
+    <form class="logout-form" method="post" action="/admin/logout">{% csrf_token %}
+      <button type="submit"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>Log out</button>
+    </form>
+  </div>
+</aside>

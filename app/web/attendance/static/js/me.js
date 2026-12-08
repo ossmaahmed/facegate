@@ -1,0 +1,143 @@
+/* My attendance: scan from this device, then stop and offer Scan again. */
+(function () {
+  const { postJSON } = window.FaceGate;
+  const statusEl = document.getElementById('camera-status');
+  const startBtn = document.getElementById('start-camera');
+  const stopBtn = document.getElementById('stop-camera');
+  const scanBtn = document.getElementById('scan-now');
+  const againBtn = document.getElementById('scan-again');
+  const chip = document.getElementById('cam-chip');
+  const nextStep = document.querySelector('.tp-hint');
+
+  const VERBS = {
+    check_in: 'Checked in',
+    break_start: 'Break started',
+    break_end: 'Break ended',
+    check_out: 'Checked out',
+  };
+
+  function setButtons(running) {
+    startBtn.hidden = running;
+    stopBtn.hidden = !running;
+    scanBtn.hidden = !running;
+    chip.hidden = !running;
+  }
+
+  // The result line has to survive the stop that follows it, so it is kept here and
+  // painted again once the camera has finished shutting down.
+  let lastLine = { text: 'Camera off', state: 'idle' };
+
+  function say(text, state) {
+    lastLine = { text: text, state: state || 'idle' };
+    if (!statusEl) return;
+    statusEl.textContent = lastLine.text;
+    statusEl.dataset.state = lastLine.state;
+  }
+
+  const scanner = window.FaceGateScanner.mount({
+    video: document.getElementById('video'),
+    statusEl: statusEl,
+    stopAfterResult: true,
+    onState: (state, reason) => {
+      const on = state === 'on';
+      setButtons(on);
+      if (!on) {
+        if (reason === 'result') {
+          say(lastLine.text, lastLine.state); // the camera stopped because the scan landed
+          return;
+        }
+        say(reason === 'idle'
+          ? 'Camera stopped after two minutes idle'
+          : 'Camera off', 'idle');
+      }
+    },
+    onResult: (response, data) => {
+      if (!response) {
+        say('Camera or network error', 'error');
+        return;
+      }
+      if (response.status === 401) {
+        window.location = '/admin/login?next=/me';
+        return;
+      }
+      if (response.ok && data.match && !data.refused) {
+        const verb = VERBS[data.kind] || 'Recorded';
+        say(data.duplicate ? 'Already recorded at ' + data.time : verb + ' at ' + data.time, 'ok');
+        if (nextStep) {
+          nextStep.textContent = data.duplicate
+            ? 'Nothing changed. Your last scan was a moment ago.'
+            : 'Recorded. Reload to see the day update.';
+        }
+        againBtn.hidden = false;
+        againBtn.focus();
+        return;
+      }
+      if (response.ok && data.refused) {
+        say('Done for today', 'warn');
+        if (nextStep) nextStep.textContent = data.message || 'You are done for the day. See you tomorrow.';
+        againBtn.hidden = false;
+        return;
+      }
+      if (data.reason === 'not_you') {
+        say('Not your account', 'warn');
+        if (nextStep) nextStep.textContent = data.message || 'That is not the face on this account.';
+        againBtn.hidden = false;
+        return;
+      }
+      if (data.reason === 'no_blink') {
+        say('Blink to confirm', 'warn');
+        if (nextStep) nextStep.textContent = 'Hold still and blink once. A photo cannot blink.';
+        return;
+      }
+      if (data.reason === 'inactive') {
+        say('Account disabled', 'warn');
+        if (nextStep) nextStep.textContent = 'This account is disabled, so nothing was recorded.';
+        return;
+      }
+      if (response.status === 502 || data.reason === 'face_service_down') {
+        say('Face service unavailable', 'error');
+        return;
+      }
+      say('Looking for a face', 'idle');
+    },
+  });
+
+  // Leave requests: the employee asks, the owner decides.
+  const leaveForm = document.getElementById('leave-form');
+  if (leaveForm) {
+    leaveForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const dayInput = document.getElementById('leave-day');
+      const noteInput = document.getElementById('leave-note');
+      const message = document.getElementById('leave-msg');
+      const submit = document.getElementById('leave-submit');
+      const day = dayInput ? dayInput.value : '';
+      if (!day) {
+        if (message) message.textContent = 'Pick a day first.';
+        return;
+      }
+      submit.disabled = true;
+      try {
+        const res = await postJSON('/api/leave', { day: day, note: noteInput ? noteInput.value : '' });
+        if (res.status === 401) { window.location = '/admin/login?next=/me'; return; }
+        if (!res.ok) {
+          if (message) message.textContent = (res.data && res.data.message) || 'That day could not be asked for.';
+          submit.disabled = false;
+          return;
+        }
+        window.location.reload();
+      } catch (err) {
+        if (message) message.textContent = 'Network error. Nothing was sent.';
+        submit.disabled = false;
+      }
+    });
+  }
+
+  startBtn.addEventListener('click', () => scanner.start());
+  stopBtn.addEventListener('click', () => scanner.stop('manual'));
+  scanBtn.addEventListener('click', () => scanner.scan());
+  againBtn.addEventListener('click', () => window.location.reload());
+
+  setButtons(false);
+  say('Camera off', 'idle');
+})();

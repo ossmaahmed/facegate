@@ -37,6 +37,15 @@
   </div>
 
   <p id="status" class="alert" hidden></p>
+
+  <div id="created" hidden>
+    <div class="alert alert-ok">Employee added. Give them these details now: the password is shown once.</div>
+    <div class="row-between"><span class="k">Username</span><span class="v mono" id="created-username"></span></div>
+    <div class="gen-pass" style="margin-top:10px">
+      <span class="mono" id="created-password"></span>
+      <button class="btn btn-2 btn-sm" id="created-copy" type="button">Copy password</button>
+    </div>
+  </div>
 </div>
 {% endblock %}
 {% block scripts %}<script src="{% static 'js/enroll.js' %}"></script>{% endblock %}

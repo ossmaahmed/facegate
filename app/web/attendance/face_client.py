@@ -26,6 +26,11 @@ def verify(image_b64):
     return _post("/verify", {"image_b64": image_b64})
 
 
+def liveness(frames):
+    """Ask the face-service whether the burst of frames shows a blink."""
+    return _post("/liveness", {"frames": list(frames)})
+
+
 def enroll(employee_id, name, image_b64):
     return _post("/enroll", {"employee_id": employee_id, "name": name, "image_b64": image_b64})
 

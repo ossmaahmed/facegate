@@ -17,6 +17,16 @@ def is_admin(request):
     return request.session.get("is_admin") is True
 
 
+def current_employee(request):
+    """The signed-in employee, if the session belongs to one and they are still active."""
+    from .models import Employee
+
+    employee_id = request.session.get("employee_id")
+    if not employee_id:
+        return None
+    return Employee.objects.filter(id=employee_id, active=True).first()
+
+
 def admin_page(view):
     @wraps(view)
     def wrapper(request, *args, **kwargs):
@@ -32,6 +42,22 @@ def admin_api(view):
     def wrapper(request, *args, **kwargs):
         if not is_admin(request):
             return JsonResponse({"error": "unauthorized"}, status=401)
+        return view(request, *args, **kwargs)
+
+    return wrapper
+
+
+def employee_page(view):
+    """Guards the pages an employee opens about themselves.
+
+    There is no employee id in those URLs: the page reads the session, so one employee
+    cannot open another employee's month by changing a number.
+    """
+
+    @wraps(view)
+    def wrapper(request, *args, **kwargs):
+        if current_employee(request) is None:
+            return redirect(f"/admin/login?next={quote(request.get_full_path())}")
         return view(request, *args, **kwargs)
 
     return wrapper

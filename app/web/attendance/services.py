@@ -1,17 +1,24 @@
 import datetime as dt
+import re
+import secrets
 
 from django.conf import settings
 from django.db import connection, transaction
 from django.utils import timezone
 
 from . import face_client
-from .models import AttendanceRecord, AuditLog, Employee
+from .models import AttendanceRecord, AuditLog, Employee, LeaveRequest, Schedule
 
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 MONTHS = [
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
 ]
+SHORT_WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+# No 0/O or 1/l/I: these get read out loud and typed by hand.
+PASSWORD_ALPHABET = "abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 
 def audit(action, request=None, employee=None, detail=""):
@@ -34,41 +41,22 @@ def date_label(day):
     return f"{WEEKDAYS[day.weekday()]}, {day.day} {MONTHS[day.month - 1]} {day.year}"
 
 
-def _late_cutoff(local_now):
-    hh, mm = (int(x) for x in settings.WORK_START.split(":"))
-    cutoff = local_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-    return cutoff + dt.timedelta(minutes=settings.LATE_GRACE_MINUTES)
+def short_date_label(day):
+    return f"{SHORT_WEEKDAYS[day.weekday()]} {day.day} {SHORT_MONTHS[day.month - 1]}"
 
 
-def record_attendance(employee_id, score):
-    """Record a scan. Returns (record, status) where status is None or "duplicate".
+def _fmt(ts):
+    return timezone.localtime(ts).strftime("%H:%M")
 
-    Returns (None, "inactive") when the employee is missing or deactivated. The first
-    scan of the day is a check-in and the next a check-out, but a scan inside the
-    cooldown window returns the previous record instead of flipping the state.
-    """
-    now = timezone.now()
-    start, end = day_bounds(timezone.localtime(now).date())
-    with transaction.atomic():
-        employee = Employee.objects.select_for_update().filter(id=employee_id).first()
-        if employee is None or not employee.active:
-            return None, "inactive"
-        today = AttendanceRecord.objects.filter(
-            employee=employee, recorded_at__gte=start, recorded_at__lt=end
-        ).order_by("recorded_at")
-        last = today.last()
-        if last is not None:
-            age = (now - last.recorded_at).total_seconds()
-            if age < settings.ATTENDANCE_COOLDOWN_SECONDS:
-                return last, "duplicate"
-        count = today.count()
-        kind = AttendanceRecord.CHECK_IN if count % 2 == 0 else AttendanceRecord.CHECK_OUT
-        local_now = timezone.localtime(now)
-        late = kind == AttendanceRecord.CHECK_IN and count == 0 and local_now > _late_cutoff(local_now)
-        record = AttendanceRecord.objects.create(
-            employee=employee, kind=kind, recorded_at=now, score=score, is_late=late
-        )
-    return record, None
+
+def _fmt_time(value):
+    return value.strftime("%H:%M") if value else ""
+
+
+def _duration(seconds):
+    minutes = max(0, int(round(seconds / 60.0)))
+    hours, rest = divmod(minutes, 60)
+    return f"{hours}h {rest:02d}m"
 
 
 def _initials(name):
@@ -84,27 +72,285 @@ def _hue(name):
     return sum(ord(c) for c in name) * 37 % 360
 
 
-def _fmt(ts):
-    return timezone.localtime(ts).strftime("%H:%M")
+# ---------- the weekly schedule ----------
+
+def schedule_rows():
+    return list(Schedule.objects.order_by("weekday"))
 
 
-def _duration(seconds):
-    minutes = max(0, int(round(seconds / 60.0)))
-    hours, rest = divmod(minutes, 60)
-    return f"{hours}h {rest:02d}m"
+def schedule_for_day(day):
+    """The schedule row that applies to a local date."""
+    return Schedule.objects.filter(weekday=day.weekday()).first()
 
+
+def schedule_payload(day=None):
+    """The hours in force on a day, for headers and for the snapshot on a record."""
+    day = day or timezone.localdate()
+    row = schedule_for_day(day)
+    if row is None:
+        # Nothing configured yet: fall back to the environment defaults.
+        start = _parse_setting_time(settings.WORK_START, dt.time(9, 0))
+        return {
+            "weekday": day.weekday(),
+            "working_day": True,
+            "shift_start": start,
+            "shift_end": (dt.datetime.combine(day, start) + dt.timedelta(hours=8)).time(),
+            "break_start": None,
+            "break_end": None,
+            "grace_minutes": int(settings.LATE_GRACE_MINUTES or 0),
+        }
+    return {
+        "weekday": row.weekday,
+        "working_day": row.working_day,
+        "shift_start": row.shift_start,
+        "shift_end": row.shift_end,
+        "break_start": row.break_start,
+        "break_end": row.break_end,
+        "grace_minutes": row.grace_minutes,
+    }
+
+
+def _parse_setting_time(value, fallback):
+    try:
+        hour, minute = (int(part) for part in str(value).split(":")[:2])
+        return dt.time(hour, minute)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def shift_label(payload):
+    """`09:00 - 17:00`, or `Rest day` when the day is off."""
+    if not payload or not payload.get("working_day"):
+        return "Rest day"
+    if not payload.get("shift_start") or not payload.get("shift_end"):
+        return "No shift set"
+    return f"{_fmt_time(payload['shift_start'])} - {_fmt_time(payload['shift_end'])}"
+
+
+def break_label(payload):
+    if not payload or not payload.get("break_start") or not payload.get("break_end"):
+        return None
+    return f"{_fmt_time(payload['break_start'])} - {_fmt_time(payload['break_end'])}"
+
+
+def measured_against(payload):
+    """The line that says what a day was measured against."""
+    bits = [shift_label(payload)]
+    brk = break_label(payload)
+    if brk:
+        bits.append(f"break {brk}")
+    grace = (payload or {}).get("grace_minutes") or 0
+    bits.append(f"{grace} min grace" if grace else "no grace")
+    return ", ".join(bits)
+
+
+def save_schedule(rows, grace_minutes=None):
+    """Write the seven weekday rows. Times arrive as HH:MM strings.
+
+    Returns a list of human readable problems; an empty list means it was saved.
+    """
+    problems = []
+    parsed = {}
+    for row in rows or []:
+        weekday = int(row.get("weekday", -1))
+        if weekday not in range(7):
+            problems.append("Unknown weekday in the schedule.")
+            continue
+        working = bool(row.get("working_day"))
+        try:
+            shift_start = _parse_posted_time(row.get("shift_start"), "shift start", WEEKDAYS[weekday], problems)
+            shift_end = _parse_posted_time(row.get("shift_end"), "shift end", WEEKDAYS[weekday], problems)
+        except ValueError:
+            continue
+        break_start = _parse_posted_time(row.get("break_start"), None, WEEKDAYS[weekday], problems)
+        break_end = _parse_posted_time(row.get("break_end"), None, WEEKDAYS[weekday], problems)
+        if shift_start and shift_end and shift_end <= shift_start:
+            problems.append(f"{WEEKDAYS[weekday]}: the shift has to end after it starts.")
+        if (break_start and not break_end) or (break_end and not break_start):
+            problems.append(f"{WEEKDAYS[weekday]}: a break needs both a start and an end.")
+        if break_start and break_end:
+            if break_end <= break_start:
+                problems.append(f"{WEEKDAYS[weekday]}: the break has to end after it starts.")
+            elif shift_start and shift_end and (break_start < shift_start or break_end > shift_end):
+                problems.append(f"{WEEKDAYS[weekday]}: the break has to sit inside the shift.")
+        parsed[weekday] = {
+            "working_day": working,
+            "shift_start": shift_start,
+            "shift_end": shift_end,
+            "break_start": break_start,
+            "break_end": break_end,
+        }
+    if problems:
+        return problems
+
+    with transaction.atomic():
+        for weekday, values in parsed.items():
+            row = Schedule.objects.filter(weekday=weekday).first() or Schedule(weekday=weekday)
+            row.working_day = values["working_day"]
+            row.shift_start = values["shift_start"]
+            row.shift_end = values["shift_end"]
+            row.break_start = values["break_start"]
+            row.break_end = values["break_end"]
+            if grace_minutes is not None:
+                row.grace_minutes = grace_minutes
+            row.save()
+    return []
+
+
+def _parse_posted_time(value, label, day_name, problems):
+    value = (value or "").strip()
+    if not value:
+        return None
+    try:
+        hour, minute = (int(part) for part in value.split(":")[:2])
+        return dt.time(hour, minute)
+    except (TypeError, ValueError):
+        if label:
+            problems.append(f"{day_name}: {label} is not a time.")
+        return None
+
+
+# ---------- employee accounts ----------
+
+def generate_password(groups=3, size=4):
+    chunks = ["".join(secrets.choice(PASSWORD_ALPHABET) for _ in range(size)) for _ in range(groups)]
+    return "-".join(chunks)
+
+
+def unique_username(name):
+    base = re.sub(r"[^a-z0-9]+", ".", (name or "").strip().lower()).strip(".")[:40] or "employee"
+    candidate = base
+    suffix = 1
+    while Employee.objects.filter(username=candidate).exists():
+        suffix += 1
+        candidate = f"{base}{suffix}"
+    return candidate
+
+
+def create_employee(name):
+    """Create the employee with a generated password. Returns (employee, password)."""
+    password = generate_password()
+    employee = Employee(name=name, username=unique_username(name))
+    employee.set_password(password)
+    employee.save()
+    return employee, password
+
+
+def reset_password(employee):
+    password = generate_password()
+    employee.set_password(password)
+    employee.save(update_fields=["password"])
+    return password
+
+
+def employee_by_login(username, password):
+    """The active employee whose username and password match, or None."""
+    if not username or not password:
+        return None
+    employee = Employee.objects.filter(username__iexact=username.strip(), active=True).first()
+    if employee is None or not employee.check_password(password):
+        return None
+    return employee
+
+
+# ---------- scanning ----------
+
+def _in_break_window(local_time, payload):
+    if not payload or not payload.get("break_start") or not payload.get("break_end"):
+        return False
+    return payload["break_start"] <= local_time.time() < payload["break_end"]
+
+
+def classify_scan(last, local_now, payload):
+    """What this scan means, worked out on the server.
+
+    Returns (kind, refused). Four scans make a day: check-in, break start, break end,
+    check-out. A scan after the check-out is refused and writes nothing.
+    """
+    if last is None:
+        return AttendanceRecord.CHECK_IN, False
+    if last.kind == AttendanceRecord.CHECK_OUT:
+        return None, True
+    if last.kind == AttendanceRecord.BREAK_START:
+        return AttendanceRecord.BREAK_END, False
+    if last.kind == AttendanceRecord.BREAK_END:
+        # Four scans make a day, so coming back from a break is followed by the check-out
+        # even if the clock is still inside the break window.
+        return AttendanceRecord.CHECK_OUT, False
+    if _in_break_window(local_now, payload):
+        return AttendanceRecord.BREAK_START, False
+    return AttendanceRecord.CHECK_OUT, False
+
+
+def late_for(local_now, payload):
+    """Minutes late against shift start plus grace, or 0 when on time."""
+    if not payload or not payload.get("working_day") or not payload.get("shift_start"):
+        return 0
+    cutoff = dt.datetime.combine(local_now.date(), payload["shift_start"])
+    cutoff += dt.timedelta(minutes=payload.get("grace_minutes") or 0)
+    naive_now = local_now.replace(tzinfo=None)
+    if naive_now <= cutoff:
+        return 0
+    return max(1, int(round((naive_now - cutoff).total_seconds() / 60)))
+
+
+def record_attendance(employee_id, score):
+    """Record a scan. Returns (record, status).
+
+    status is None, "duplicate", "inactive" or "done". Nothing is written for the last
+    three: a scan inside the cooldown keeps the previous record, and a scan after the
+    day's check-out is refused outright.
+    """
+    now = timezone.now()
+    local_now = timezone.localtime(now)
+    start, end = day_bounds(local_now.date())
+    payload = schedule_payload(local_now.date())
+    with transaction.atomic():
+        employee = Employee.objects.select_for_update().filter(id=employee_id).first()
+        if employee is None or not employee.active:
+            return None, "inactive"
+        today = list(
+            AttendanceRecord.objects.filter(
+                employee=employee, recorded_at__gte=start, recorded_at__lt=end
+            ).order_by("recorded_at")
+        )
+        last = today[-1] if today else None
+        if last is not None:
+            age = (now - last.recorded_at).total_seconds()
+            if age < settings.ATTENDANCE_COOLDOWN_SECONDS:
+                return last, "duplicate"
+        kind, refused = classify_scan(last, local_now, payload)
+        if refused:
+            return None, "done"
+        minutes = late_for(local_now, payload) if kind == AttendanceRecord.CHECK_IN else 0
+        record = AttendanceRecord.objects.create(
+            employee=employee,
+            kind=kind,
+            recorded_at=now,
+            score=score,
+            is_late=minutes > 0,
+            late_minutes=minutes,
+            shift_start=payload["shift_start"],
+            shift_end=payload["shift_end"],
+            break_start=payload["break_start"],
+            break_end=payload["break_end"],
+            grace_minutes=payload["grace_minutes"],
+        )
+    return record, None
+
+
+# ---------- reading a day back ----------
 
 def _worked(recs, now, live):
-    """Time between each check-in and the check-out that follows it.
+    """Time on the premises: check-in to break start, break end to check-out.
 
     A day with no break scan keeps the whole span, so a skipped break is never
-    deducted from the hours. Returns (seconds, still_open); on a past day an open
-    check-in counts only up to its last completed interval.
+    deducted from the hours.
     """
     total = 0.0
     started = None
     for record in recs:
-        if record.kind == AttendanceRecord.CHECK_IN:
+        if record.kind in AttendanceRecord.INSIDE_KINDS:
             if started is None:
                 started = record.recorded_at
         elif started is not None:
@@ -115,10 +361,94 @@ def _worked(recs, now, live):
     return total, started is not None
 
 
+def _after(start, end, shift_end):
+    """Seconds of [start, end) that fall after the shift end of that day."""
+    if shift_end is None:
+        return 0.0
+    boundary = timezone.make_aware(dt.datetime.combine(timezone.localtime(start).date(), shift_end))
+    cut = max(start, boundary)
+    return max(0.0, (end - cut).total_seconds())
+
+
+def _overtime(recs, now, live, shift_end=None):
+    """Seconds worked after the shift end, kept apart from the regular hours.
+
+    The shift end comes from the snapshot on the records, so an old day keeps the
+    overtime it was measured against after the schedule changes.
+    """
+    # The snapshot on the records wins over the schedule in force now: an old day keeps
+    # the hours it was measured against.
+    for record in recs:
+        if record.shift_end:
+            shift_end = record.shift_end
+            break
+    if shift_end is None:
+        return 0.0
+    total = 0.0
+    started = None
+    for record in recs:
+        if record.kind in AttendanceRecord.INSIDE_KINDS:
+            if started is None:
+                started = record.recorded_at
+        elif started is not None:
+            total += _after(started, record.recorded_at, shift_end)
+            started = None
+    if started is not None and live:
+        total += _after(started, now, shift_end)
+    return total
+
+
+def _break_range(recs):
+    """(break_start, break_end) records, plus whether the break is still open."""
+    started = None
+    ended = None
+    for record in recs:
+        if record.kind == AttendanceRecord.BREAK_START and started is None:
+            started = record
+        elif record.kind == AttendanceRecord.BREAK_END and started is not None and ended is None:
+            ended = record
+    return started, ended
+
+
+def _day_facts(recs, now, live, shift_end=None):
+    """The facts a day row shows, from its scans."""
+    check_in = next((r for r in recs if r.kind == AttendanceRecord.CHECK_IN), None)
+    check_out = next((r for r in reversed(recs) if r.kind == AttendanceRecord.CHECK_OUT), None)
+    break_start, break_end = _break_range(recs)
+    last = recs[-1] if recs else None
+    worked, open_interval = _worked(recs, now, live)
+    overtime = _overtime(recs, now, live, shift_end)
+    if break_start is not None and break_end is None:
+        break_text = f"{_fmt(break_start.recorded_at)} - now"
+    elif break_start is not None and break_end is not None:
+        break_text = f"{_fmt(break_start.recorded_at)} - {_fmt(break_end.recorded_at)}"
+    else:
+        break_text = None
+    return {
+        "check_in": _fmt(check_in.recorded_at) if check_in else None,
+        "check_out": _fmt(check_out.recorded_at) if check_out else None,
+        "break_start": _fmt(break_start.recorded_at) if break_start else None,
+        "break_end": _fmt(break_end.recorded_at) if break_end else None,
+        "break_text": break_text,
+        "net": _duration(worked) if recs else None,
+        "net_seconds": int(worked),
+        "net_open": open_interval,
+        "on_break": bool(last is not None and last.kind == AttendanceRecord.BREAK_START),
+        "inside": bool(last is not None and last.kind in AttendanceRecord.INSIDE_KINDS),
+        "last_event": last.kind if last else None,
+        "last_time": _fmt(last.recorded_at) if last else None,
+        "records": len(recs),
+        "late_minutes": max([r.late_minutes for r in recs] or [0]),
+        "overtime_seconds": int(round(overtime)),
+        "overtime": _duration(overtime) if overtime >= 60 else None,
+    }
+
+
 def employee_rows():
     """Every employee, active first, with what the dashboard list needs."""
     return [
-        {"id": emp.id, "name": emp.name, "initials": _initials(emp.name), "active": emp.active}
+        {"id": emp.id, "name": emp.name, "initials": _initials(emp.name),
+         "active": emp.active, "username": emp.username or ""}
         for emp in Employee.objects.order_by("-active", "name")
     ]
 
@@ -141,26 +471,34 @@ def system_status(records):
 
 def _activity(records, day):
     """Scans and account changes for the day, newest first."""
+    labels = {
+        AttendanceRecord.CHECK_IN: ("checked in", "ok"),
+        AttendanceRecord.BREAK_START: ("started break", "warn"),
+        AttendanceRecord.BREAK_END: ("returned from break", "ok"),
+        AttendanceRecord.CHECK_OUT: ("checked out", "plain"),
+    }
     items = []
     for record in records:
+        action, tone = labels.get(record.kind, ("scanned", "plain"))
         items.append({
             "sort": record.recorded_at.isoformat(),
             "time": _fmt(record.recorded_at),
             "name": record.employee.name,
-            "action": "checked in" if record.kind == AttendanceRecord.CHECK_IN else "checked out",
-            "tone": "ok" if record.kind == AttendanceRecord.CHECK_IN else "plain",
+            "action": action,
+            "tone": tone,
         })
-    labels = {
+    audit_labels = {
         "enroll": ("added", "brand"),
         "activate": ("enabled", "brand"),
         "deactivate": ("disabled", "warn"),
+        "password_reset": ("password reset", "warn"),
     }
     start, end = day_bounds(day)
     entries = AuditLog.objects.filter(
-        at__gte=start, at__lt=end, action__in=list(labels)
+        at__gte=start, at__lt=end, action__in=list(audit_labels)
     ).select_related("employee").order_by("-at")[:20]
     for entry in entries:
-        action, tone = labels[entry.action]
+        action, tone = audit_labels[entry.action]
         name = entry.employee.name if entry.employee_id else (entry.detail or "Employee")
         items.append({
             "sort": entry.at.isoformat(),
@@ -179,12 +517,17 @@ def day_summary(day=None):
     start, end = day_bounds(day)
     now = timezone.now()
     live = day == timezone.localdate()
+    payload = schedule_payload(day)
     records = list(
         AttendanceRecord.objects.filter(recorded_at__gte=start, recorded_at__lt=end)
         .select_related("employee")
         .order_by("recorded_at")
     )
     employees = list(Employee.objects.order_by("name"))
+    on_leave_ids = set(
+        LeaveRequest.objects.filter(day=day, status=LeaveRequest.APPROVED)
+        .values_list("employee_id", flat=True)
+    )
 
     by_emp = {}
     for record in records:
@@ -195,82 +538,406 @@ def day_summary(day=None):
         recs = by_emp.get(emp.id, [])
         if not recs and not emp.active:
             continue  # deactivated with nothing today: not worth a row
-        first_in = recs[0] if recs else None
-        last = recs[-1] if recs else None
-        # With two scan kinds a day reads in/out/in/out: the first out-to-in gap is
-        # the break, and a check-out is the last scan of the day when that is an out.
-        break_start = break_end = None
-        if len(recs) >= 3 and recs[1].kind == AttendanceRecord.CHECK_OUT and recs[2].kind == AttendanceRecord.CHECK_IN:
-            break_start, break_end = recs[1], recs[2]
-        check_out = last if last is not None and last.kind == AttendanceRecord.CHECK_OUT else None
-        worked, still_open = _worked(recs, now, live)
-        late_minutes = 0
-        if first_in is not None and first_in.is_late:
-            cutoff = _late_cutoff(timezone.localtime(first_in.recorded_at))
-            late_minutes = max(1, int(round((first_in.recorded_at - cutoff).total_seconds() / 60)))
+        facts = _day_facts(recs, now, live, payload.get("shift_end"))
         rows.append({
             "employee_id": emp.id,
             "name": emp.name,
             "initials": _initials(emp.name),
             "hue": _hue(emp.name),
             "active": emp.active,
-            "first_check_in": _fmt(first_in.recorded_at) if first_in else None,
-            "check_in": _fmt(first_in.recorded_at) if first_in else None,
-            "break_start": _fmt(break_start.recorded_at) if break_start else None,
-            "break_end": _fmt(break_end.recorded_at) if break_end else None,
-            "break_label": (
-                f"{_fmt(break_start.recorded_at)} - {_fmt(break_end.recorded_at)}"
-                if break_start and break_end else None
-            ),
-            "check_out": _fmt(check_out.recorded_at) if check_out else None,
-            "net": _duration(worked) if recs else None,
-            "net_seconds": int(worked),
-            "net_open": still_open,
-            "last_event": last.kind if last else None,
-            "last_time": _fmt(last.recorded_at) if last else None,
-            "records": len(recs),
-            "inside": bool(last and last.kind == AttendanceRecord.CHECK_IN),
-            "late": bool(first_in and first_in.is_late),
-            "late_minutes": late_minutes,
+            "first_check_in": facts["check_in"],
+            "rest_day": not payload["working_day"],
+            "on_leave": emp.id in on_leave_ids and not recs,
             "events": [{"kind": r.kind, "time": _fmt(r.recorded_at)} for r in recs],
+            **facts,
         })
 
-    rows.sort(key=lambda r: (not (r["inside"] and r["active"]), r["name"].lower()))
-    in_now = [
+    rows.sort(key=lambda r: (not ((r["inside"] or r["on_break"]) and r["active"]), r["name"].lower()))
+    on_site = [
         {"employee_id": r["employee_id"], "name": r["name"], "initials": r["initials"],
-         "hue": r["hue"], "since": r["last_time"]}
-        for r in rows if r["inside"] and r["active"]
+         "hue": r["hue"], "since": r["last_time"], "on_break": r["on_break"]}
+        for r in rows if (r["inside"] or r["on_break"]) and r["active"]
     ]
     late = [
         {"employee_id": r["employee_id"], "name": r["name"], "initials": r["initials"],
-         "hue": r["hue"], "arrived": r["first_check_in"]}
-        for r in rows if r["late"]
+         "hue": r["hue"], "arrived": r["check_in"], "minutes": r["late_minutes"]}
+        for r in rows if r["late_minutes"] > 0
     ]
-    absent = [
+    absent = [] if not payload["working_day"] else [
         {"employee_id": r["employee_id"], "name": r["name"], "initials": r["initials"],
          "hue": r["hue"]}
-        for r in rows if r["active"] and r["records"] == 0
+        for r in rows if r["active"] and r["records"] == 0 and not r["on_leave"]
     ]
+    pending_leave = LeaveRequest.objects.filter(status=LeaveRequest.PENDING).count()
+    notifications = []
+    for item in late:
+        notifications.append({
+            "tone": "warn",
+            "title": f"{item['name']} arrived late",
+            "detail": f"{item['minutes']} min after {_fmt_time(payload['shift_start'])}"
+                      f" and {payload['grace_minutes']} min grace",
+            "time": item["arrived"] or "",
+        })
+    for item in absent:
+        notifications.append({
+            "tone": "danger",
+            "title": (f"{item['name']} has not arrived" if live else f"{item['name']} did not arrive"),
+            "detail": "No scan on this day",
+            "time": "",
+        })
+    if pending_leave:
+        notifications.append({
+            "tone": "brand",
+            "title": f"{pending_leave} leave request{'s' if pending_leave != 1 else ''} waiting",
+            "detail": "Approve or reject below",
+            "time": "",
+        })
     return {
         "date": day.isoformat(),
         "date_label": date_label(day),
+        "short_date": short_date_label(day),
         "is_today": day == timezone.localdate(),
-        "work_start": settings.WORK_START,
-        "grace_minutes": settings.LATE_GRACE_MINUTES,
+        "work_start": _fmt_time(payload["shift_start"]),
+        "grace_minutes": payload["grace_minutes"],
+        "schedule": {
+            "working_day": payload["working_day"],
+            "shift": shift_label(payload),
+            "break": break_label(payload),
+        },
         "totals": {
             # Counted over every employee: a disabled person with no scans today has
             # no row in the day log but is still part of the headcount.
             "employees": sum(1 for e in employees if e.active),
             "disabled": sum(1 for e in employees if not e.active),
             "present": sum(1 for r in rows if r["active"] and r["records"] > 0),
-            "inside": len(in_now),
+            "inside": len(on_site),
+            "on_break": sum(1 for r in on_site if r["on_break"]),
             "late": len(late),
             "absent": len(absent),
+            "on_leave": sum(1 for r in rows if r["on_leave"] and r["active"]),
+            "pending_leave": pending_leave,
         },
-        "in_now": in_now,
+        "on_site": on_site,
+        "in_now": on_site,
         "late": late,
         "absent": absent,
         "per_employee": rows,
+        "notifications": notifications,
+        "leave_requests": leave_rows(pending_only=True),
         "activity": _activity(records, day),
         "status": system_status(records),
     }
+
+
+# ---------- leave requests ----------
+
+def leave_state_for(employee, day):
+    """pending / approved for that employee and day, or None."""
+    row = LeaveRequest.objects.filter(employee=employee, day=day).first()
+    if row is None or row.status == LeaveRequest.REJECTED:
+        return None
+    return row.status
+
+
+def request_leave(employee, day, note=""):
+    """Ask for a day off. Returns (request, problem); problem is "" when it was made."""
+    today = timezone.localdate()
+    if day is None:
+        return None, "Pick a day."
+    if day < today:
+        return None, "That day has already passed."
+    if day > today + dt.timedelta(days=365):
+        return None, "Pick a day inside the next year."
+    if not schedule_payload(day)["working_day"]:
+        return None, "That day is already a rest day."
+    start, end = day_bounds(day)
+    if AttendanceRecord.objects.filter(
+        employee=employee, recorded_at__gte=start, recorded_at__lt=end
+    ).exists():
+        return None, "You already have attendance recorded on that day."
+    existing = LeaveRequest.objects.filter(employee=employee, day=day).first()
+    if existing is not None:
+        if existing.status == LeaveRequest.PENDING:
+            return None, "That day is already waiting for an answer."
+        if existing.status == LeaveRequest.APPROVED:
+            return None, "That day is already approved."
+        existing.status = LeaveRequest.PENDING
+        existing.note = note
+        existing.decided_at = None
+        existing.save(update_fields=["status", "note", "decided_at"])
+        return existing, ""
+    return LeaveRequest.objects.create(employee=employee, day=day, note=note), ""
+
+
+def decide_leave(leave_id, approve):
+    """Approve or reject a request. Returns (request, problem)."""
+    leave = LeaveRequest.objects.filter(id=leave_id).select_related("employee").first()
+    if leave is None:
+        return None, "That request is gone."
+    if leave.status != LeaveRequest.PENDING:
+        return leave, "That request was already answered."
+    leave.status = LeaveRequest.APPROVED if approve else LeaveRequest.REJECTED
+    leave.decided_at = timezone.now()
+    leave.save(update_fields=["status", "decided_at"])
+    return leave, ""
+
+
+def _leave_row(row):
+    return {
+        "id": row.id,
+        "employee_id": row.employee_id,
+        "name": row.employee.name,
+        "initials": _initials(row.employee.name),
+        "day": row.day.isoformat(),
+        "day_label": date_label(row.day),
+        "short_label": short_date_label(row.day),
+        "note": row.note,
+        "status": row.status,
+        "status_label": row.get_status_display(),
+        "asked": short_date_label(timezone.localtime(row.created_at).date()),
+    }
+
+
+def leave_rows(pending_only=False):
+    """Leave requests for the owner, soonest day first."""
+    rows = LeaveRequest.objects.select_related("employee").order_by("day", "employee__name")
+    if pending_only:
+        rows = rows.filter(status=LeaveRequest.PENDING)
+    return [_leave_row(row) for row in rows[:60]]
+
+
+def employee_leave_rows(employee):
+    """One employee's own requests, newest day first."""
+    rows = (
+        LeaveRequest.objects.filter(employee=employee)
+        .order_by("-day")[:24]
+    )
+    return [_leave_row(row) for row in rows]
+
+
+# ---------- one employee's month ----------
+
+def _month_bounds(year, month):
+    first = dt.date(year, month, 1)
+    last = (first.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1)
+    return first, last
+
+
+def _day_status(facts, payload, day, today, live, leave_state=None):
+    """(label, kind) for one day of an employee's month."""
+    if not payload["working_day"]:
+        return "Rest day", "rest"
+    if facts["records"] == 0:
+        if leave_state == LeaveRequest.APPROVED:
+            return "On leave", "leave"
+        if leave_state == LeaveRequest.PENDING:
+            return "Leave requested", "muted"
+        if day > today:
+            return "Not yet", "muted"
+        return "Absent", "absent"
+    if facts["late_minutes"] > 0:
+        return f"Late by {facts['late_minutes']} min", "late"
+    if facts["on_break"]:
+        return "On break", "info"
+    if facts["inside"] and live:
+        return "In progress", "info"
+    if facts["check_out"]:
+        return "On time", "ok"
+    return "No check-out", "warn"
+
+
+def day_detail(employee, day, today=None):
+    """One day, read from the snapshot on its records so old days keep their hours."""
+    today = today or timezone.localdate()
+    start, end = day_bounds(day)
+    recs = list(
+        AttendanceRecord.objects.filter(
+            employee=employee, recorded_at__gte=start, recorded_at__lt=end
+        ).order_by("recorded_at")
+    )
+    if recs:
+        first = recs[0]
+        # The record carries the hours that were in force when the scan happened;
+        # whether the day was a working day still comes from the schedule.
+        payload = {
+            "working_day": schedule_payload(day)["working_day"],
+            "shift_start": first.shift_start,
+            "shift_end": first.shift_end,
+            "break_start": first.break_start,
+            "break_end": first.break_end,
+            "grace_minutes": first.grace_minutes,
+        }
+    else:
+        payload = schedule_payload(day)
+    facts = _day_facts(recs, timezone.now(), day == today, payload.get("shift_end"))
+    leave_state = leave_state_for(employee, day)
+    label, kind = _day_status(facts, payload, day, today, day == today, leave_state)
+    return {
+        "date": day.isoformat(),
+        "label": date_label(day),
+        "short": short_date_label(day),
+        "status": label,
+        "status_kind": kind,
+        "shift": shift_label(payload),
+        "break_window": break_label(payload),
+        "measured_against": measured_against(payload),
+        "leave": leave_state,
+        **facts,
+    }
+
+
+def month_summary(employee, year=None, month=None, searched_day=None):
+    """One employee's month, newest day first, plus the searched day."""
+    today = timezone.localdate()
+    year = year or today.year
+    month = month or today.month
+    first, last = _month_bounds(year, month)
+    if last > today:
+        last = today
+    start, end = day_bounds(first)
+    _, end = day_bounds(last)
+
+    recs = list(
+        AttendanceRecord.objects.filter(
+            employee=employee, recorded_at__gte=start, recorded_at__lt=end
+        ).order_by("recorded_at")
+    )
+    by_day = {}
+    for record in recs:
+        by_day.setdefault(timezone.localtime(record.recorded_at).date(), []).append(record)
+
+    leaves = {}
+    for request_row in LeaveRequest.objects.filter(employee=employee, day__gte=first, day__lte=last):
+        if request_row.status == LeaveRequest.APPROVED:
+            leaves[request_row.day] = LeaveRequest.APPROVED
+        elif request_row.status == LeaveRequest.PENDING and request_row.day not in leaves:
+            leaves[request_row.day] = LeaveRequest.PENDING
+
+    rows = []
+    worked_days = 0
+    late_days = 0
+    absent_days = 0
+    leave_days = 0
+    net_seconds = 0
+    overtime_seconds = 0
+    day = last
+    while day >= first:
+        day_recs = by_day.get(day, [])
+        payload = schedule_payload(day)
+        facts = _day_facts(day_recs, timezone.now(), day == today, payload.get("shift_end"))
+        leave_state = leaves.get(day)
+        label, kind = _day_status(facts, payload, day, today, day == today, leave_state)
+        if day_recs:
+            worked_days += 1
+        if facts["late_minutes"] > 0:
+            late_days += 1
+        if leave_state == LeaveRequest.APPROVED and not day_recs:
+            leave_days += 1
+        if payload["working_day"] and not day_recs and day <= today and not leave_state == LeaveRequest.APPROVED:
+            absent_days += 1
+        net_seconds += facts["net_seconds"]
+        overtime_seconds += facts["overtime_seconds"]
+        rows.append({
+            "date": day.isoformat(),
+            "short": short_date_label(day),
+            "shift": shift_label(payload),
+            "status": label,
+            "status_kind": kind,
+            "is_today": day == today,
+            "is_searched": bool(searched_day and searched_day == day),
+            "leave": leave_state,
+            **facts,
+        })
+        day -= dt.timedelta(days=1)
+
+    first_record = AttendanceRecord.objects.filter(employee=employee).order_by("recorded_at").first()
+    first_recorded_day = (
+        timezone.localtime(first_record.recorded_at).date() if first_record else None
+    )
+
+    # The arrows stop at the employee's first recorded day, and never run past today.
+    _, prev_last = _month_bounds(*_shift_month(year, month, -1))
+    next_first, _ = _month_bounds(*_shift_month(year, month, 1))
+    can_go_back = bool(first_recorded_day and prev_last >= first_recorded_day)
+    can_go_forward = next_first <= today
+
+    searched = None
+    if searched_day is not None:
+        searched = day_detail(employee, searched_day, today=today)
+
+    return {
+        "month": month,
+        "year": year,
+        "month_label": f"{MONTHS[month - 1]} {year}",
+        "is_current_month": (year, month) == (today.year, today.month),
+        "prev": _month_key(*_shift_month(year, month, -1)),
+        "next": _month_key(*_shift_month(year, month, 1)),
+        "can_go_back": can_go_back,
+        "can_go_forward": can_go_forward,
+        "first_recorded_day": first_recorded_day.isoformat() if first_recorded_day else None,
+        "totals": {
+            "worked": worked_days,
+            "late": late_days,
+            "absent": absent_days,
+            "leave": leave_days,
+            "net": _duration(net_seconds),
+            "overtime": _duration(overtime_seconds),
+        },
+        "days": rows,
+        "searched": searched,
+        "today": today.isoformat(),
+    }
+
+
+def _shift_month(year, month, delta):
+    index = (year * 12 + (month - 1)) + delta
+    return index // 12, index % 12 + 1
+
+
+def _month_key(year, month):
+    return f"{year:04d}-{month:02d}"
+
+
+def employee_today(employee):
+    """The panel at the top of My attendance."""
+    today = timezone.localdate()
+    detail = day_detail(employee, today)
+    payload = schedule_payload(today)
+    return {
+        "detail": detail,
+        "shift": shift_label(payload),
+        "break_window": break_label(payload),
+        "next_step": _next_step(detail, payload),
+    }
+
+
+def _next_step(detail, payload):
+    if not payload["working_day"]:
+        return "Today is a rest day. A scan still records, but the day is never counted absent."
+    if detail["records"] == 0:
+        return "Your next scan is your check-in."
+    if detail["on_break"]:
+        return "Your next scan ends your break."
+    if detail["check_out"]:
+        return "Your day is complete. Nothing more to scan today."
+    if payload.get("break_start") and payload.get("break_end"):
+        return "Your next scan is your check-out. Inside the break window it starts or ends your break instead."
+    return "Your next scan is your check-out."
+
+
+def schedule_edit_rows():
+    """The seven weekday rows, formatted for the schedule screen's inputs."""
+    rows = []
+    for row in schedule_rows():
+        rows.append({
+            "weekday": row.weekday,
+            "name": WEEKDAYS[row.weekday],
+            "working_day": row.working_day,
+            "shift_start": _fmt_time(row.shift_start),
+            "shift_end": _fmt_time(row.shift_end),
+            "break_start": _fmt_time(row.break_start),
+            "break_end": _fmt_time(row.break_end),
+            "grace_minutes": row.grace_minutes,
+            "net": _duration(row.net_minutes() * 60),
+        })
+    return rows

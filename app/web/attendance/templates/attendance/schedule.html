@@ -1,0 +1,121 @@
+{% extends "attendance/base.html" %}
+{% load static %}
+{% block title %}Work schedule - FaceGate{% endblock %}
+{% block body_class %}dash{% endblock %}
+{% block shell %}
+<div class="shell">
+  {% include "attendance/_sidebar.html" with active="schedule" %}
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">Work schedule</div>
+        <div class="page-sub">One schedule for every employee <span aria-hidden="true">&middot;</span> changes apply to the next check-in</div>
+      </div>
+      <div class="spacer"></div>
+      <span class="unsaved" id="unsaved" hidden><span class="dot"></span>Unsaved changes</span>
+      <button class="btn btn-2" id="discard" type="button" disabled>Discard</button>
+      <button class="btn" id="save" type="button" disabled><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7"/></svg>Save changes</button>
+    </header>
+
+    <div class="content">
+
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <div class="card-title">Weekly hours</div>
+              <div class="card-sub">Shift and break for each day of the week</div>
+            </div>
+            <div class="spacer"></div>
+            <button class="btn btn-2 btn-sm" id="copy-monday" type="button">Copy Monday to all days</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table" id="schedule-table">
+              <thead>
+                <tr><th>Day</th><th>Shift</th><th>Break</th><th>Net hours</th><th class="right">Working day</th></tr>
+              </thead>
+              <tbody>
+                {% for row in rows %}
+                <tr data-weekday="{{ row.weekday }}">
+                  <td><span class="day-cell">{{ row.name }}{% if row.weekday == weekday_today %}<span class="today-chip">Today</span>{% endif %}</span></td>
+                  <td>
+                    <span class="range">
+                      <input class="time-input" type="time" value="{{ row.shift_start }}" data-field="shift_start" aria-label="{{ row.name }} shift start">
+                      <span class="dash" aria-hidden="true">&rarr;</span>
+                      <input class="time-input" type="time" value="{{ row.shift_end }}" data-field="shift_end" aria-label="{{ row.name }} shift end">
+                    </span>
+                  </td>
+                  <td>
+                    <span class="range">
+                      <input class="time-input" type="time" value="{{ row.break_start }}" data-field="break_start" aria-label="{{ row.name }} break start">
+                      <span class="dash" aria-hidden="true">&rarr;</span>
+                      <input class="time-input" type="time" value="{{ row.break_end }}" data-field="break_end" aria-label="{{ row.name }} break end">
+                    </span>
+                  </td>
+                  <td class="len" data-net>{{ row.net }}</td>
+                  <td class="right">
+                    <button class="switch{% if not row.working_day %} off{% endif %}" type="button" role="switch"
+                            aria-checked="{% if row.working_day %}true{% else %}false{% endif %}"
+                            data-field="working_day" aria-label="{{ row.name }} is a working day"></button>
+                  </td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+          <div class="table-foot">
+            Four scans a day: check-in, break start, break end, check-out. A fifth scan is refused with a message. A rest day is never counted absent.
+          </div>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="card">
+          <div class="card-head"><div class="card-title">Late grace</div></div>
+          <div class="card-body">
+            <div class="grace-box">
+              <input class="grace-input num" id="grace" type="number" min="0" max="240" step="1" value="{{ grace_minutes }}" aria-label="Late grace in minutes">
+              <span class="hint">minutes</span>
+            </div>
+            <p class="hint" style="margin-top:12px">A check-in up to that many minutes after the shift start still counts as on time. Anything later is marked late by the exact number of minutes.</p>
+            <div class="example" id="grace-example"></div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><div class="card-title">Applies to</div></div>
+          <div class="card-body" style="padding-top:10px">
+            <div class="row-between"><span class="k">Employees</span><span class="v">All {{ today.totals.employees }}</span></div>
+            <div class="row-between"><span class="k">Per-employee shifts</span><span class="v muted" style="font-weight:500">Not used</span></div>
+            <p class="hint" style="margin-top:10px">Everyone follows the weekly hours on the left. Individual overrides are left out of this version.</p>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div class="card-title">Today</div>
+            <div class="spacer"></div>
+            <span class="badge badge-muted">{{ today.short_date }}</span>
+          </div>
+          <div class="card-body" style="padding-top:10px">
+            <div class="row-between"><span class="k">Shift</span><span class="v num">{{ today.schedule.shift }}</span></div>
+            <div class="row-between"><span class="k">Break</span><span class="v num">{{ today.schedule.break|default:"None set" }}</span></div>
+            <div class="row-between"><span class="k">Checked in</span><span class="v num">{{ today.totals.present }}</span></div>
+            <div class="row-between"><span class="k">On break</span><span class="v num">{{ today.totals.on_break }}</span></div>
+            <div class="row-between"><span class="k">Late</span><span class="v num">{{ today.totals.late }}</span></div>
+            <div class="row-between"><span class="k">Absent</span><span class="v num">{{ today.totals.absent }}</span></div>
+          </div>
+        </section>
+      </div>
+
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden>
+  <svg viewBox="0 0 24 24"><path d="M4 12l5 5L20 6"/></svg>
+  <span id="toast-text"></span>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/schedule.js' %}"></script>{% endblock %}

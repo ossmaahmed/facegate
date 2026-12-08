@@ -7,11 +7,17 @@ import datetime as dt
 import json
 from unittest import mock
 
+from django.db.models import ProtectedError
 from django.test import Client, TestCase, override_settings
 from django.utils import timezone
 
-from attendance import face_client
-from attendance.models import AttendanceRecord, Employee
+from attendance import face_client, services
+from attendance.models import AttendanceRecord, Employee, LeaveRequest, Schedule
+
+
+ADMIN_LOGIN = {"username": "admin", "password": "test-pass"}
+# A scan posts a short burst of frames, not one image.
+FRAMES = ["AAAA", "AAAA", "AAAA"]
 
 
 def post_json(client, url, payload, **extra):
@@ -21,11 +27,53 @@ def post_json(client, url, payload, **extra):
     return client.post(url, data=json.dumps(payload), content_type="application/json", **headers)
 
 
+def login_owner(client):
+    return client.post("/admin/login", ADMIN_LOGIN)
+
+
+def make_employee(name="Sara Hassan", active=True):
+    """An employee with a generated login, the way the admin creates one."""
+    employee, password = services.create_employee(name)
+    if not active:
+        employee.active = False
+        employee.save(update_fields=["active"])
+    return employee, password
+
+
+def at(day, hour, minute):
+    return timezone.make_aware(dt.datetime.combine(day, dt.time(hour, minute)))
+
+
+def set_schedule(weekday, start, end, break_start=None, break_end=None, working_day=True, grace=0):
+    """Write one weekday row of the weekly schedule."""
+    def parse(value):
+        if value is None:
+            return None
+        hour, minute = (int(part) for part in value.split(":"))
+        return dt.time(hour, minute)
+
+    row, _ = Schedule.objects.update_or_create(
+        weekday=weekday,
+        defaults={
+            "working_day": working_day,
+            "shift_start": parse(start),
+            "shift_end": parse(end),
+            "break_start": parse(break_start),
+            "break_end": parse(break_end),
+            "grace_minutes": grace,
+        },
+    )
+    return row
+
+
 class LoginTests(TestCase):
     def test_login_page_renders(self):
         response = self.client.get("/admin/login")
         self.assertEqual(response.status_code, 200)
         self.assertIn("csrftoken", response.cookies)
+        # One form, two kinds of account.
+        self.assertContains(response, 'name="username"')
+        self.assertContains(response, 'name="password"')
 
     def test_wrong_password_is_rejected(self):
         response = self.client.post("/admin/login", {"username": "admin", "password": "nope"})
@@ -33,7 +81,7 @@ class LoginTests(TestCase):
         self.assertContains(response, "Wrong username or password.")
 
     def test_correct_password_signs_in(self):
-        response = self.client.post("/admin/login", {"username": "admin", "password": "test-pass"})
+        response = login_owner(self.client)
         self.assertRedirects(response, "/admin", fetch_redirect_response=False)
 
     def test_admin_page_requires_login(self):
@@ -43,7 +91,7 @@ class LoginTests(TestCase):
 
     def test_trailing_slash_on_admin_does_not_404(self):
         """The dashboard used to be reachable only at /admin, so /admin/ returned 404."""
-        self.client.post("/admin/login", {"username": "admin", "password": "test-pass"})
+        login_owner(self.client)
         self.assertEqual(self.client.get("/admin/").status_code, 200)
 
     def test_trusted_origin_can_post_the_login_form(self):
@@ -57,10 +105,50 @@ class LoginTests(TestCase):
         )
         self.assertEqual(response.status_code, 302)
 
+    def test_employee_signs_in_on_the_same_form(self):
+        employee, password = make_employee()
+        response = self.client.post("/admin/login", {"username": employee.username, "password": password})
+        self.assertRedirects(response, "/me", fetch_redirect_response=False)
+        self.assertEqual(self.client.get("/me").status_code, 200)
+
+    def test_employee_password_is_not_stored_in_the_clear(self):
+        employee, password = make_employee()
+        employee.refresh_from_db()
+        self.assertNotEqual(employee.password, password)
+        self.assertTrue(employee.password.startswith("pbkdf2_"))
+        self.assertTrue(employee.check_password(password))
+
+    def test_a_disabled_employee_cannot_sign_in(self):
+        employee, password = make_employee(active=False)
+        response = self.client.post("/admin/login", {"username": employee.username, "password": password})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Wrong username or password.")
+
+    def test_employee_cannot_open_the_owner_dashboard(self):
+        employee, password = make_employee()
+        self.client.post("/admin/login", {"username": employee.username, "password": password})
+        response = self.client.get("/admin")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/admin/login", response["Location"])
+        self.assertEqual(self.client.get("/api/admin/summary").status_code, 401)
+
+    def test_owner_sign_in_replaces_an_employee_session(self):
+        employee, password = make_employee()
+        self.client.post("/admin/login", {"username": employee.username, "password": password})
+        login_owner(self.client)
+        self.assertEqual(self.client.get("/admin").status_code, 200)
+        # The employee session is gone, so /me no longer opens.
+        self.assertEqual(self.client.get("/me").status_code, 302)
+
+    def test_home_sends_a_signed_in_employee_to_their_own_page(self):
+        employee, password = make_employee()
+        self.client.post("/admin/login", {"username": employee.username, "password": password})
+        self.assertRedirects(self.client.get("/"), "/me", fetch_redirect_response=False)
+
 
 class EnrollTests(TestCase):
     def setUp(self):
-        self.client.post("/admin/login", {"username": "admin", "password": "test-pass"})
+        login_owner(self.client)
 
     def test_enroll_requires_login(self):
         response = post_json(Client(), "/api/enroll", {"name": "Sara", "image_b64": "AAAA"})
@@ -78,25 +166,202 @@ class EnrollTests(TestCase):
         self.assertEqual(Employee.objects.filter(name="Sara Hassan").count(), 1)
 
     @mock.patch("attendance.views.face_client.enroll")
+    def test_enroll_returns_a_username_and_a_one_time_password(self, enroll):
+        enroll.return_value = {"ok": True}
+        data = post_json(self.client, "/api/enroll", {"name": "Sara Hassan", "image_b64": "AAAA"}).json()
+        self.assertEqual(data["username"], "sara.hassan")
+        self.assertTrue(data["password"])
+        employee = Employee.objects.get(id=data["employee_id"])
+        self.assertTrue(employee.check_password(data["password"]))
+
+    @mock.patch("attendance.views.face_client.enroll")
     def test_enroll_without_a_face_rolls_back(self, enroll):
-        enroll.side_effect = face_client.FaceServiceError("no_face", status=422)
-        response = post_json(self.client, "/api/enroll", {"name": "Ghost", "image_b64": "AAAA"})
+        enroll.side_effect = face_client.FaceServiceError("no face", status=422)
+        response = post_json(self.client, "/api/enroll", {"name": "Sara Hassan", "image_b64": "AAAA"})
         self.assertEqual(response.status_code, 422)
         self.assertEqual(Employee.objects.count(), 0)
 
-    @override_settings(MAX_IMAGE_B64_BYTES=64)
-    def test_oversized_image_is_rejected_by_the_view(self):
-        response = post_json(self.client, "/api/enroll", {"name": "Sara", "image_b64": "A" * 200})
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_oversized_image_is_rejected_by_the_view(self, enroll):
+        with override_settings(MAX_IMAGE_B64_BYTES=10):
+            response = post_json(self.client, "/api/enroll", {"name": "Sara", "image_b64": "A" * 50})
         self.assertEqual(response.status_code, 400)
+        enroll.assert_not_called()
+
+
+class ResetPasswordTests(TestCase):
+    def setUp(self):
+        login_owner(self.client)
+        self.employee, self.password = make_employee()
+
+    def test_reset_returns_a_new_password_that_works(self):
+        response = post_json(self.client, f"/api/employees/{self.employee.id}/reset-password", {})
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertNotEqual(data["password"], self.password)
+        self.assertTrue(data["username"])
+
+        client = Client()
+        old = client.post("/admin/login", {"username": self.employee.username, "password": self.password})
+        self.assertContains(old, "Wrong username or password.")
+        new = client.post("/admin/login", {"username": self.employee.username, "password": data["password"]})
+        self.assertRedirects(new, "/me", fetch_redirect_response=False)
+
+    def test_reset_needs_the_owner(self):
+        self.assertEqual(post_json(Client(), f"/api/employees/{self.employee.id}/reset-password", {}).status_code, 401)
+
+    def test_reset_of_a_missing_employee_is_a_404(self):
+        self.assertEqual(post_json(self.client, "/api/employees/9999/reset-password", {}).status_code, 404)
+
+
+class ScheduleTests(TestCase):
+    def setUp(self):
+        login_owner(self.client)
+
+    def payload(self, **overrides):
+        rows = []
+        for weekday in range(7):
+            row = {
+                "weekday": weekday,
+                "working_day": True,
+                "shift_start": "08:00",
+                "shift_end": "17:00",
+                "break_start": "12:00",
+                "break_end": "13:00",
+            }
+            row.update(overrides)
+            rows.append(row)
+        return {"rows": rows, "grace_minutes": 15}
+
+    def test_migration_seeds_one_row_per_weekday(self):
+        self.assertEqual(Schedule.objects.count(), 7)
+        self.assertEqual(sorted(Schedule.objects.values_list("weekday", flat=True)), list(range(7)))
+        for row in Schedule.objects.all():
+            self.assertTrue(row.working_day)
+            self.assertLess(row.shift_start, row.shift_end)
+
+    def test_schedule_page_requires_the_owner(self):
+        self.assertEqual(Client().get("/schedule").status_code, 302)
+
+    def test_schedule_page_lists_the_seven_days(self):
+        response = self.client.get("/schedule")
+        self.assertEqual(response.status_code, 200)
+        for day in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"):
+            self.assertContains(response, day)
+        self.assertContains(response, 'id="schedule-table"')
+        self.assertContains(response, 'id="copy-monday"')
+
+    def test_saving_the_week_stores_every_day(self):
+        response = post_json(self.client, "/api/schedule", self.payload())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["rows"][0]["shift_start"], "08:00")
+        row = Schedule.objects.get(weekday=0)
+        self.assertEqual(row.shift_start, dt.time(8, 0))
+        self.assertEqual(row.break_start, dt.time(12, 0))
+        self.assertEqual(row.grace_minutes, 15)
+        self.assertEqual(Schedule.objects.filter(grace_minutes=15).count(), 7)
+
+    def test_copy_monday_to_all_days_saves_identical_rows(self):
+        """The copy button fills the form; the saved result is seven identical rows."""
+        monday = {"working_day": True, "shift_start": "07:30", "shift_end": "15:30",
+                  "break_start": "11:00", "break_end": "11:45"}
+        rows = [dict(weekday=weekday, **monday) for weekday in range(7)]
+        self.assertEqual(post_json(self.client, "/api/schedule", {"rows": rows, "grace_minutes": 5}).status_code, 200)
+        for row in Schedule.objects.all():
+            self.assertEqual(row.shift_start, dt.time(7, 30))
+            self.assertEqual(row.break_end, dt.time(11, 45))
+            self.assertEqual(row.grace_minutes, 5)
+
+    def test_a_shift_that_ends_before_it_starts_is_refused(self):
+        response = post_json(self.client, "/api/schedule", self.payload(shift_start="17:00", shift_end="08:00"))
+        self.assertEqual(response.status_code, 400)
+        self.assertTrue(response.json()["problems"])
+        self.assertEqual(Schedule.objects.get(weekday=0).shift_start, dt.time(9, 0))
+
+    def test_a_break_outside_the_shift_is_refused(self):
+        response = post_json(self.client, "/api/schedule", self.payload(break_start="18:00", break_end="19:00"))
+        self.assertEqual(response.status_code, 400)
+
+    def test_half_a_break_is_refused(self):
+        response = post_json(self.client, "/api/schedule", self.payload(break_end=""))
+        self.assertEqual(response.status_code, 400)
+
+    def test_grace_outside_the_allowed_range_is_refused(self):
+        body = self.payload()
+        body["grace_minutes"] = 600
+        self.assertEqual(post_json(self.client, "/api/schedule", body).status_code, 400)
+
+    def test_schedule_api_needs_the_owner(self):
+        self.assertEqual(post_json(Client(), "/api/schedule", self.payload()).status_code, 401)
+
+    def test_net_hours_subtract_the_break(self):
+        row = set_schedule(0, "08:00", "17:00", "12:00", "13:00")
+        self.assertEqual(row.net_minutes(), 8 * 60)
+        row = set_schedule(1, "08:00", "17:00")
+        self.assertEqual(row.net_minutes(), 9 * 60)
+
+
+class ClassificationTests(TestCase):
+    """The scan rules, tested against the classifier directly."""
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, _ = make_employee()
+        self.row = set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00")
+        self.payload = services.schedule_payload(self.today)
+
+    def record(self, kind, hour, minute):
+        return AttendanceRecord.objects.create(
+            employee=self.employee, kind=kind, recorded_at=at(self.today, hour, minute), score=0.8
+        )
+
+    def test_first_scan_of_the_day_is_the_check_in(self):
+        kind, refused = services.classify_scan(None, at(self.today, 9, 0), self.payload)
+        self.assertEqual(kind, AttendanceRecord.CHECK_IN)
+        self.assertFalse(refused)
+
+    def test_a_scan_inside_the_break_window_starts_the_break(self):
+        last = self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        kind, refused = services.classify_scan(last, at(self.today, 13, 10), self.payload)
+        self.assertEqual(kind, AttendanceRecord.BREAK_START)
+        self.assertFalse(refused)
+
+    def test_a_scan_while_on_break_ends_the_break(self):
+        last = self.record(AttendanceRecord.BREAK_START, 13, 10)
+        kind, refused = services.classify_scan(last, at(self.today, 13, 40), self.payload)
+        self.assertEqual(kind, AttendanceRecord.BREAK_END)
+        self.assertFalse(refused)
+
+    def test_any_other_scan_while_checked_in_is_the_check_out(self):
+        last = self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        kind, refused = services.classify_scan(last, at(self.today, 17, 0), self.payload)
+        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
+        self.assertFalse(refused)
+
+    def test_after_a_break_the_next_scan_is_the_check_out(self):
+        last = self.record(AttendanceRecord.BREAK_END, 13, 40)
+        kind, refused = services.classify_scan(last, at(self.today, 13, 45), self.payload)
+        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
+        self.assertFalse(refused)
+
+    def test_a_scan_after_the_check_out_is_refused(self):
+        last = self.record(AttendanceRecord.CHECK_OUT, 17, 0)
+        kind, refused = services.classify_scan(last, at(self.today, 17, 5), self.payload)
+        self.assertIsNone(kind)
+        self.assertTrue(refused)
 
 
 class VerifyTests(TestCase):
     def setUp(self):
-        self.employee = Employee.objects.create(name="Sara Hassan", embedding=b"\x00" * 8)
+        self.client = Client()
+        self.today = timezone.localdate()
+        self.employee, self.password = make_employee()
+        self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.71}
 
-    def verify(self, result):
-        with mock.patch("attendance.views.face_client.verify", return_value=result):
-            return post_json(self.client, "/api/verify", {"image_b64": "AAAA"})
+    def verify(self, result, client=None, blink=True):
+        with mock.patch("attendance.views.face_client.verify", return_value=result), \
+             mock.patch("attendance.views.face_client.liveness", return_value={"blink": blink}):
+            return post_json(client or self.client, "/api/verify", {"frames": FRAMES})
 
     def test_no_employees_enrolled(self):
         Employee.objects.all().delete()
@@ -108,18 +373,16 @@ class VerifyTests(TestCase):
         self.assertEqual(response.json()["reason"], "no_face")
 
     def test_match_records_check_in_then_check_out(self):
-        match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.71}
-        first = self.verify(match).json()
+        first = self.verify(self.match).json()
         self.assertEqual(first["kind"], "check_in")
         AttendanceRecord.objects.update(recorded_at=timezone.now() - dt.timedelta(minutes=5))
-        second = self.verify(match).json()
+        second = self.verify(self.match).json()
         self.assertEqual(second["kind"], "check_out")
         self.assertEqual(AttendanceRecord.objects.count(), 2)
 
     def test_repeat_scan_inside_cooldown_does_not_flip_the_state(self):
-        match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.71}
-        self.verify(match)
-        again = self.verify(match).json()
+        self.verify(self.match)
+        again = self.verify(self.match).json()
         self.assertTrue(again["match"])
         self.assertTrue(again["duplicate"])
         self.assertEqual(again["kind"], "check_in")
@@ -128,31 +391,77 @@ class VerifyTests(TestCase):
     def test_deactivated_employee_is_reported_separately(self):
         self.employee.active = False
         self.employee.save()
-        response = self.verify({"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9})
+        response = self.verify({**self.match, "score": 0.9})
         self.assertEqual(response.json()["reason"], "inactive")
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
     def test_face_service_down(self):
         with mock.patch("attendance.views.face_client.verify",
                         side_effect=face_client.FaceServiceError("unreachable")):
-            response = post_json(self.client, "/api/verify", {"image_b64": "AAAA"})
+            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.json()["reason"], "face_service_down")
 
-    @override_settings(WORK_START="23:59", LATE_GRACE_MINUTES=0)
     def test_early_arrival_is_not_late(self):
-        self.verify({"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.8})
+        set_schedule(self.today.weekday(), "22:00", "23:59", grace=0)
+        self.verify(self.match)
         self.assertFalse(AttendanceRecord.objects.get().is_late)
 
-    @override_settings(WORK_START="00:00", LATE_GRACE_MINUTES=0)
     def test_arrival_after_the_grace_window_is_late(self):
-        self.verify({"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.8})
-        self.assertTrue(AttendanceRecord.objects.get().is_late)
+        set_schedule(self.today.weekday(), "00:00", "08:00", grace=0)
+        self.verify(self.match)
+        record = AttendanceRecord.objects.get()
+        self.assertTrue(record.is_late)
+        self.assertGreater(record.late_minutes, 0)
+
+    def test_five_scans_make_a_day_and_the_fifth_is_refused(self):
+        set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0)
+
+        def scan(hour, minute):
+            now = at(self.today, hour, minute)
+            with mock.patch("attendance.services.timezone.now", return_value=now):
+                return self.verify(self.match).json()
+
+        self.assertEqual(scan(9, 0)["kind"], "check_in")
+        self.assertEqual(scan(13, 10)["kind"], "break_start")
+        self.assertEqual(scan(13, 40)["kind"], "break_end")
+        self.assertEqual(scan(17, 0)["kind"], "check_out")
+        refused = scan(17, 10)
+        self.assertTrue(refused["refused"])
+        self.assertEqual(refused["message"], "You are done for the day. See you tomorrow.")
+        self.assertEqual(AttendanceRecord.objects.count(), 4)
+
+    def test_the_snapshot_is_written_onto_the_record(self):
+        set_schedule(self.today.weekday(), "08:00", "16:00", "12:00", "12:30", grace=10)
+        self.verify(self.match)
+        record = AttendanceRecord.objects.get()
+        self.assertEqual(record.shift_start, dt.time(8, 0))
+        self.assertEqual(record.shift_end, dt.time(16, 0))
+        self.assertEqual(record.break_start, dt.time(12, 0))
+        self.assertEqual(record.grace_minutes, 10)
+
+    def test_a_signed_in_employee_cannot_scan_for_someone_else(self):
+        other, _ = make_employee("Omar Adel")
+        self.client.post("/admin/login", {"username": self.employee.username, "password": self.password})
+        response = self.verify({"match": True, "employee_id": other.id, "name": "Omar Adel", "score": 0.9})
+        self.assertEqual(response.json()["reason"], "not_you")
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_an_employee_scanning_their_own_face_is_recorded(self):
+        self.client.post("/admin/login", {"username": self.employee.username, "password": self.password})
+        response = self.verify(self.match)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["kind"], "check_in")
+
+    def test_employee_history_cannot_be_deleted(self):
+        self.verify(self.match)
+        with self.assertRaises(ProtectedError):
+            self.employee.delete()
 
 
 class SummaryTests(TestCase):
     def setUp(self):
-        self.client.post("/admin/login", {"username": "admin", "password": "test-pass"})
+        login_owner(self.client)
         self.sara = Employee.objects.create(name="Sara Hassan")
         self.omar = Employee.objects.create(name="Omar Adel")
         Employee.objects.create(name="Nour Samir", active=False)
@@ -180,10 +489,29 @@ class SummaryTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Sara Hassan")
 
+    def test_a_rest_day_is_never_absent(self):
+        set_schedule(timezone.localdate().weekday(), "09:00", "17:00", working_day=False)
+        data = self.client.get("/api/admin/summary").json()
+        self.assertFalse(data["schedule"]["working_day"])
+        self.assertEqual(data["schedule"]["shift"], "Rest day")
+        self.assertEqual(data["totals"]["absent"], 0)
+        self.assertEqual(data["absent"], [])
+        self.assertTrue(all(row["rest_day"] for row in data["per_employee"]))
+
+    def test_on_break_shows_in_the_day_log(self):
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
+                                        recorded_at=at(timezone.localdate(), 9, 0), score=0.8)
+        AttendanceRecord.objects.create(employee=self.sara, kind="break_start",
+                                        recorded_at=at(timezone.localdate(), 12, 0), score=0.8)
+        row = self.client.get("/api/admin/summary").json()["per_employee"][0]
+        self.assertTrue(row["on_break"])
+        self.assertEqual(row["break_text"], "12:00 - now")
+        self.assertEqual(self.client.get("/api/admin/summary").json()["totals"]["on_break"], 1)
+
 
 class EmployeeToggleTests(TestCase):
     def setUp(self):
-        self.client.post("/admin/login", {"username": "admin", "password": "test-pass"})
+        login_owner(self.client)
         self.employee = Employee.objects.create(name="Sara Hassan")
 
     def test_disable_and_enable(self):
@@ -202,15 +530,109 @@ class HealthTests(TestCase):
         self.assertEqual(response.json()["status"], "ok")
 
 
-def at(day, hour, minute):
-    return timezone.make_aware(dt.datetime.combine(day, dt.time(hour, minute)))
+class MyAttendanceTests(TestCase):
+    """/me reads the session, so there is no employee id in the URL to change."""
+
+    def setUp(self):
+        self.client = Client()
+        self.today = timezone.localdate()
+        self.sara, self.sara_password = make_employee("Sara Hassan")
+        self.omar, _ = make_employee("Omar Adel")
+        self.client.post("/admin/login", {"username": self.sara.username, "password": self.sara_password})
+
+    def test_page_needs_a_signed_in_employee(self):
+        response = Client().get("/me")
+        self.assertEqual(response.status_code, 302)
+        self.assertIn("/admin/login", response["Location"])
+
+    def test_page_shows_only_the_signed_in_employee(self):
+        AttendanceRecord.objects.create(employee=self.omar, kind="check_in",
+                                        recorded_at=at(self.today, 8, 0), score=0.9)
+        response = self.client.get("/me")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Sara Hassan")
+        self.assertNotContains(response, "Omar Adel")
+
+    def test_another_employees_id_in_the_url_changes_nothing(self):
+        AttendanceRecord.objects.create(employee=self.omar, kind="check_in",
+                                        recorded_at=at(self.today, 8, 0), score=0.9)
+        response = self.client.get(f"/me?employee_id={self.omar.id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, "Omar Adel")
+
+    def test_page_has_the_camera_controls(self):
+        response = self.client.get("/me")
+        for fragment in ('id="start-camera"', 'id="stop-camera"', 'id="scan-again"',
+                         "js/scanner.js", "js/me.js"):
+            self.assertContains(response, fragment)
+
+    def test_a_day_is_read_from_the_snapshot_on_its_records(self):
+        yesterday = self.today - dt.timedelta(days=1)
+        AttendanceRecord.objects.create(
+            employee=self.sara, kind="check_in", recorded_at=at(yesterday, 8, 0), score=0.9,
+            shift_start=dt.time(8, 0), shift_end=dt.time(16, 0), grace_minutes=5,
+        )
+        set_schedule(self.today.weekday(), "10:00", "19:00")
+        response = self.client.get("/me?day=" + yesterday.isoformat())
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "08:00 - 16:00")
+        self.assertContains(response, "is-searched")
+
+    def test_the_month_pages_back_to_the_first_recorded_day(self):
+        first = (self.today.replace(day=1) - dt.timedelta(days=40)).replace(day=5)
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
+                                        recorded_at=at(first, 9, 0), score=0.8)
+        summary = services.month_summary(self.sara)
+        self.assertTrue(summary["can_go_back"])
+        self.assertEqual(summary["first_recorded_day"], first.isoformat())
+        older = self.client.get("/me?month=" + summary["prev"])
+        self.assertEqual(older.status_code, 200)
+        # The month before the first recorded day cannot be reached.
+        before = services.month_summary(self.sara, first.year, first.month)
+        self.assertFalse(before["can_go_back"])
+
+    def test_a_first_month_has_no_back_arrow(self):
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
+                                        recorded_at=at(self.today, 9, 0), score=0.8)
+        summary = services.month_summary(self.sara)
+        self.assertFalse(summary["can_go_back"])
+        self.assertContains(self.client.get("/me"), "icon-btn disabled")
+
+    def test_a_garbage_month_falls_back_to_this_month(self):
+        response = self.client.get("/me?month=not-a-month")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(services.month_summary(self.sara)["month"], self.today.month)
+
+    def test_a_rest_day_says_so_and_is_not_absent(self):
+        set_schedule(self.today.weekday(), "09:00", "17:00", working_day=False)
+        response = self.client.get("/me")
+        self.assertContains(response, "Rest day")
+        summary = services.month_summary(self.sara)
+        today_row = summary["days"][0]
+        self.assertTrue(today_row["is_today"])
+        self.assertEqual(today_row["status"], "Rest day")
+        self.assertEqual(today_row["status_kind"], "rest")
+
+    def test_the_next_step_follows_the_scans(self):
+        self.assertIn("check-in", services.employee_today(self.sara)["next_step"])
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
+                                        recorded_at=at(self.today, 9, 0), score=0.8)
+        self.assertIn("check-out", services.employee_today(self.sara)["next_step"])
+        AttendanceRecord.objects.create(employee=self.sara, kind="break_start",
+                                        recorded_at=at(self.today, 12, 0), score=0.8)
+        self.assertIn("ends your break", services.employee_today(self.sara)["next_step"])
+
+    def test_a_disabled_employee_is_signed_out(self):
+        self.sara.active = False
+        self.sara.save(update_fields=["active"])
+        self.assertEqual(self.client.get("/me").status_code, 302)
 
 
 class DayLogTests(TestCase):
-    """Check-in, break, check-out and net hours, built from the two scan kinds."""
+    """Check-in, break, check-out and net hours, read back from the records."""
 
     def setUp(self):
-        self.client.post("/admin/login", {"username": "admin", "password": "test-pass"})
+        login_owner(self.client)
         self.sara = Employee.objects.create(name="Sara Hassan")
         self.today = timezone.localdate()
 
@@ -225,20 +647,28 @@ class DayLogTests(TestCase):
 
     def test_four_scans_give_a_break_and_net_hours_without_the_break(self):
         self.scan("check_in", 9, 0)
-        self.scan("check_out", 13, 0)
-        self.scan("check_in", 13, 30)
+        self.scan("break_start", 13, 0)
+        self.scan("break_end", 13, 30)
         self.scan("check_out", 17, 0)
         row = self.row()
-        self.assertEqual(row["break_label"], "13:00 - 13:30")
+        self.assertEqual(row["break_text"], "13:00 - 13:30")
         self.assertEqual(row["check_out"], "17:00")
         # 09:00-13:00 plus 13:30-17:00: the half hour break is the only part removed
         self.assertEqual(row["net"], "7h 30m")
+
+    def test_a_skipped_break_is_not_deducted(self):
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "13:30")
+        self.scan("check_in", 9, 0)
+        self.scan("check_out", 17, 0)
+        row = self.row()
+        self.assertIsNone(row["break_text"])
+        self.assertEqual(row["net"], "8h 00m")
 
     def test_a_day_with_no_break_scan_counts_in_full(self):
         self.scan("check_in", 9, 0)
         self.scan("check_out", 17, 0)
         row = self.row()
-        self.assertIsNone(row["break_label"])
+        self.assertIsNone(row["break_text"])
         self.assertEqual(row["net"], "8h 00m")
 
     def test_still_checked_in_has_no_check_out_and_counts_up_to_now(self):
@@ -278,5 +708,232 @@ class DayLogTests(TestCase):
         response = self.client.get("/admin")
         self.assertEqual(response.status_code, 200)
         for fragment in ("Log for the day", "Net hours", "Live activity", "System status",
-                         'data-toggle="%d"' % self.sara.id, "Updated just now"):
+                         'data-toggle="%d"' % self.sara.id, 'data-reset="%d"' % self.sara.id,
+                         "Updated just now"):
+            self.assertContains(response, fragment)
+
+    def test_kiosk_page_has_the_camera_controls(self):
+        response = self.client.get("/kiosk")
+        self.assertEqual(response.status_code, 200)
+        for fragment in ('id="start-camera"', 'id="stop-camera"', 'id="cam-chip"',
+                         "js/scanner.js", "js/kiosk.js"):
+            self.assertContains(response, fragment)
+
+
+class LivenessTests(TestCase):
+    """A face only counts once the burst shows a blink."""
+
+    def setUp(self):
+        self.client = Client()
+        self.employee, _ = make_employee()
+        self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
+
+    def test_a_photo_that_never_blinks_records_nothing(self):
+        with mock.patch("attendance.views.face_client.verify", return_value=self.match), \
+             mock.patch("attendance.views.face_client.liveness", return_value={"blink": False}):
+            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["reason"], "no_blink")
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_a_stranger_is_not_asked_to_blink(self):
+        with mock.patch("attendance.views.face_client.verify",
+                        return_value={"match": False, "reason": "no_match", "score": 0.2}), \
+             mock.patch("attendance.views.face_client.liveness") as live:
+            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
+        self.assertEqual(response.json()["reason"], "no_match")
+        live.assert_not_called()
+
+    def test_a_burst_is_required(self):
+        self.assertEqual(post_json(self.client, "/api/verify", {"image_b64": "AAAA"}).status_code, 400)
+        self.assertEqual(post_json(self.client, "/api/verify", {"frames": ["AAAA"]}).status_code, 400)
+        self.assertEqual(post_json(self.client, "/api/verify", {"frames": []}).status_code, 400)
+
+    def test_a_blink_lets_the_scan_through(self):
+        with mock.patch("attendance.views.face_client.verify", return_value=self.match), \
+             mock.patch("attendance.views.face_client.liveness", return_value={"blink": True}):
+            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
+        self.assertEqual(response.json()["kind"], "check_in")
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
+
+
+class LeaveTests(TestCase):
+    def setUp(self):
+        self.owner = Client()
+        login_owner(self.owner)
+        self.employee_client = Client()
+        self.today = timezone.localdate()
+        self.tomorrow = self.today + dt.timedelta(days=1)
+        self.sara, self.password = make_employee("Sara Hassan")
+        self.employee_client.post("/admin/login", {"username": self.sara.username, "password": self.password})
+
+    def ask(self, day, note=""):
+        return post_json(self.employee_client, "/api/leave", {"day": day.isoformat(), "note": note})
+
+    def decide(self, leave_id, decision):
+        return post_json(self.owner, f"/api/leave/{leave_id}/decide", {"decision": decision})
+
+    def test_an_employee_asks_and_the_owner_approves(self):
+        response = self.ask(self.tomorrow, "family")
+        self.assertEqual(response.status_code, 200)
+        leave = LeaveRequest.objects.get()
+        self.assertEqual(leave.status, LeaveRequest.PENDING)
+        self.assertEqual(leave.note, "family")
+        self.assertEqual(self.decide(leave.id, "approve").status_code, 200)
+        leave.refresh_from_db()
+        self.assertEqual(leave.status, LeaveRequest.APPROVED)
+        self.assertIsNotNone(leave.decided_at)
+
+    def test_an_approved_day_is_never_absent(self):
+        LeaveRequest.objects.create(employee=self.sara, day=self.today, status=LeaveRequest.APPROVED)
+        data = self.owner.get("/api/admin/summary").json()
+        self.assertEqual(data["absent"], [])
+        self.assertEqual(data["totals"]["absent"], 0)
+        row = data["per_employee"][0]
+        self.assertTrue(row["on_leave"])
+        summary = services.month_summary(self.sara)
+        self.assertEqual(summary["days"][0]["status"], "On leave")
+        self.assertEqual(summary["days"][0]["status_kind"], "leave")
+        self.assertEqual(summary["totals"]["leave"], 1)
+
+    def test_a_rejected_day_is_absent_again(self):
+        leave = LeaveRequest.objects.create(employee=self.sara, day=self.today, status=LeaveRequest.APPROVED)
+        LeaveRequest.objects.filter(id=leave.id).update(status=LeaveRequest.REJECTED)
+        data = self.owner.get("/api/admin/summary").json()
+        self.assertEqual([row["name"] for row in data["absent"]], ["Sara Hassan"])
+        summary = services.month_summary(self.sara)
+        self.assertEqual(summary["days"][0]["status_kind"], "absent")
+        self.assertEqual(summary["totals"]["leave"], 0)
+
+    def test_a_pending_day_is_still_absent(self):
+        LeaveRequest.objects.create(employee=self.sara, day=self.today, status=LeaveRequest.PENDING)
+        data = self.owner.get("/api/admin/summary").json()
+        self.assertEqual([row["name"] for row in data["absent"]], ["Sara Hassan"])
+
+    def test_asking_twice_for_the_same_day_is_refused(self):
+        self.assertEqual(self.ask(self.tomorrow).status_code, 200)
+        second = self.ask(self.tomorrow)
+        self.assertEqual(second.status_code, 400)
+        self.assertIn("waiting", second.json()["message"])
+
+    def test_a_past_day_cannot_be_asked_for(self):
+        response = self.ask(self.today - dt.timedelta(days=1))
+        self.assertEqual(response.status_code, 400)
+
+    def test_a_day_already_worked_cannot_be_asked_for(self):
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
+                                        recorded_at=at(self.today, 9, 0), score=0.8)
+        self.assertEqual(self.ask(self.today).status_code, 400)
+
+    def test_a_rest_day_needs_no_request(self):
+        set_schedule(self.tomorrow.weekday(), "09:00", "17:00", working_day=False)
+        response = self.ask(self.tomorrow)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("rest day", response.json()["message"])
+
+    def test_only_the_owner_can_decide(self):
+        leave = LeaveRequest.objects.create(employee=self.sara, day=self.tomorrow)
+        self.assertEqual(post_json(self.employee_client, f"/api/leave/{leave.id}/decide",
+                                   {"decision": "approve"}).status_code, 401)
+        self.assertEqual(post_json(Client(), f"/api/leave/{leave.id}/decide",
+                                   {"decision": "approve"}).status_code, 401)
+
+    def test_an_answered_request_is_not_answered_twice(self):
+        leave = LeaveRequest.objects.create(employee=self.sara, day=self.tomorrow,
+                                            status=LeaveRequest.APPROVED)
+        response = self.decide(leave.id, "reject")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], LeaveRequest.APPROVED)
+
+    def test_the_employee_sees_only_their_own_requests(self):
+        other, _ = make_employee("Omar Adel")
+        LeaveRequest.objects.create(employee=other, day=self.tomorrow, note="omar only")
+        LeaveRequest.objects.create(employee=self.sara, day=self.tomorrow, note="sara only")
+        page = self.employee_client.get("/me")
+        self.assertContains(page, "sara only")
+        self.assertNotContains(page, "omar only")
+
+
+class OvertimeTests(TestCase):
+    def setUp(self):
+        login_owner(self.client)
+        self.sara = Employee.objects.create(name="Sara Hassan")
+        self.today = timezone.localdate()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "13:30")
+
+    def scan(self, kind, hour, minute):
+        return AttendanceRecord.objects.create(
+            employee=self.sara, kind=kind, recorded_at=at(self.today, hour, minute), score=0.8,
+            shift_start=dt.time(9, 0), shift_end=dt.time(17, 0),
+            break_start=dt.time(13, 0), break_end=dt.time(13, 30), grace_minutes=0,
+        )
+
+    def row(self):
+        return self.client.get("/api/admin/summary").json()["per_employee"][0]
+
+    def test_hours_after_the_shift_end_are_overtime(self):
+        self.scan("check_in", 9, 0)
+        self.scan("check_out", 18, 30)
+        row = self.row()
+        self.assertEqual(row["net"], "9h 30m")
+        self.assertEqual(row["overtime"], "1h 30m")
+        self.assertEqual(row["overtime_seconds"], 5400)
+
+    def test_a_day_that_ends_on_time_has_no_overtime(self):
+        self.scan("check_in", 9, 0)
+        self.scan("check_out", 17, 0)
+        row = self.row()
+        self.assertIsNone(row["overtime"])
+        self.assertEqual(row["overtime_seconds"], 0)
+
+    def test_overtime_starts_at_the_shift_end_not_at_the_break(self):
+        self.scan("check_in", 9, 0)
+        self.scan("break_start", 13, 0)
+        self.scan("break_end", 13, 30)
+        self.scan("check_out", 17, 30)
+        row = self.row()
+        self.assertEqual(row["net"], "8h 00m")
+        self.assertEqual(row["overtime"], "0h 30m")
+
+    def test_the_month_shows_overtime_on_its_own(self):
+        self.scan("check_in", 9, 0)
+        self.scan("check_out", 18, 0)
+        summary = services.month_summary(self.sara)
+        self.assertEqual(summary["days"][0]["overtime"], "1h 00m")
+        self.assertEqual(summary["totals"]["overtime"], "1h 00m")
+
+    def test_an_old_day_keeps_the_shift_end_it_was_measured_against(self):
+        self.scan("check_in", 9, 0)
+        self.scan("check_out", 18, 0)
+        set_schedule(self.today.weekday(), "09:00", "20:00")
+        self.assertEqual(self.row()["overtime"], "1h 00m")
+
+
+class NotificationTests(TestCase):
+    def setUp(self):
+        login_owner(self.client)
+        self.sara = Employee.objects.create(name="Sara Hassan")
+        self.omar = Employee.objects.create(name="Omar Adel")
+        self.today = timezone.localdate()
+
+    def titles(self):
+        return [note["title"] for note in self.client.get("/api/admin/summary").json()["notifications"]]
+
+    def test_a_late_arrival_is_notified(self):
+        set_schedule(self.today.weekday(), "09:00", "17:00", grace=10)
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
+                                        recorded_at=at(self.today, 9, 40), score=0.8,
+                                        is_late=True, late_minutes=30)
+        self.assertIn("Sara Hassan arrived late", self.titles())
+
+    def test_an_absence_is_notified(self):
+        self.assertIn("Omar Adel has not arrived", self.titles())
+
+    def test_a_pending_leave_request_is_notified(self):
+        LeaveRequest.objects.create(employee=self.sara, day=self.today + dt.timedelta(days=2))
+        self.assertIn("1 leave request waiting", self.titles())
+
+    def test_the_dashboard_renders_the_new_cards(self):
+        response = self.client.get("/admin")
+        for fragment in ("Notifications", "Leave requests", "Overtime"):
             self.assertContains(response, fragment)

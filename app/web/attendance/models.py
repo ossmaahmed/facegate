@@ -1,3 +1,4 @@
+from django.contrib.auth.hashers import check_password, make_password
 from django.db import models
 
 
@@ -6,6 +7,10 @@ class Employee(models.Model):
     active = models.BooleanField(default=True)
     embedding = models.BinaryField(null=True, blank=True)  # written by face-service
     created_at = models.DateTimeField(auto_now_add=True)
+    # Employee sign-in. The owner account stays in the environment, not in this table,
+    # so these two fields are only for the people who scan at the door.
+    username = models.CharField(max_length=60, unique=True, null=True, blank=True)
+    password = models.CharField(max_length=128, blank=True)  # Django hash, never the text
 
     class Meta:
         db_table = "employees"
@@ -13,26 +18,94 @@ class Employee(models.Model):
     def __str__(self):
         return self.name
 
+    def set_password(self, raw):
+        self.password = make_password(raw)
+
+    def check_password(self, raw):
+        return bool(self.password) and check_password(raw, self.password)
+
+
+class Schedule(models.Model):
+    """The single weekly schedule every employee follows, one row per weekday.
+
+    Edits apply immediately: a scan reads the row for its own weekday at scan time and
+    copies those hours onto the record, so a later edit never rewrites an old day.
+    """
+
+    WEEKDAYS = [
+        (0, "Monday"), (1, "Tuesday"), (2, "Wednesday"), (3, "Thursday"),
+        (4, "Friday"), (5, "Saturday"), (6, "Sunday"),
+    ]
+
+    weekday = models.PositiveSmallIntegerField(unique=True, choices=WEEKDAYS)
+    working_day = models.BooleanField(default=True)
+    shift_start = models.TimeField()
+    shift_end = models.TimeField()
+    break_start = models.TimeField(null=True, blank=True)
+    break_end = models.TimeField(null=True, blank=True)
+    grace_minutes = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        db_table = "schedule"
+        ordering = ["weekday"]
+
+    def __str__(self):
+        return f"{self.get_weekday_display()}: {self.shift_start}-{self.shift_end}"
+
+    @property
+    def has_break(self):
+        return bool(self.break_start and self.break_end)
+
+    def net_minutes(self):
+        """Shift length minus the break, in minutes."""
+        start = self.shift_start.hour * 60 + self.shift_start.minute
+        end = self.shift_end.hour * 60 + self.shift_end.minute
+        total = max(0, end - start)
+        if self.has_break:
+            b_start = self.break_start.hour * 60 + self.break_start.minute
+            b_end = self.break_end.hour * 60 + self.break_end.minute
+            total -= max(0, b_end - b_start)
+        return total
+
 
 class AttendanceRecord(models.Model):
     CHECK_IN = "check_in"
     CHECK_OUT = "check_out"
-    KINDS = [(CHECK_IN, "Check-in"), (CHECK_OUT, "Check-out")]
+    BREAK_START = "break_start"
+    BREAK_END = "break_end"
+    KINDS = [
+        (CHECK_IN, "Check-in"),
+        (BREAK_START, "Break start"),
+        (BREAK_END, "Break end"),
+        (CHECK_OUT, "Check-out"),
+    ]
+    # The kinds that mean "this person is on the premises right now".
+    INSIDE_KINDS = (CHECK_IN, BREAK_END)
 
-    employee = models.ForeignKey(Employee, on_delete=models.CASCADE, related_name="records")
-    kind = models.CharField(max_length=10, choices=KINDS)
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="records")
+    kind = models.CharField(max_length=12, choices=KINDS)
     recorded_at = models.DateTimeField(db_index=True)
     score = models.FloatField()
     is_late = models.BooleanField(default=False)
+    late_minutes = models.PositiveSmallIntegerField(default=0)
+
+    # The schedule in force at scan time. An old day keeps the hours it was measured
+    # against even after the schedule is edited.
+    shift_start = models.TimeField(null=True, blank=True)
+    shift_end = models.TimeField(null=True, blank=True)
+    break_start = models.TimeField(null=True, blank=True)
+    break_end = models.TimeField(null=True, blank=True)
+    grace_minutes = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         db_table = "attendance_records"
         ordering = ["recorded_at"]
+        indexes = [models.Index(fields=["employee", "recorded_at"], name="attendance_emp_time_idx")]
 
 
 class AuditLog(models.Model):
     at = models.DateTimeField(auto_now_add=True, db_index=True)
-    action = models.CharField(max_length=40)  # verify_match, verify_no_match, verify_error, enroll, ...
+    action = models.CharField(max_length=40)  # verify_match, verify_no_match, enroll, ...
     employee = models.ForeignKey(Employee, null=True, blank=True, on_delete=models.SET_NULL)
     detail = models.TextField(blank=True)
     ip = models.CharField(max_length=64, blank=True)
@@ -40,3 +113,38 @@ class AuditLog(models.Model):
     class Meta:
         db_table = "audit_log"
         ordering = ["-at"]
+
+
+class LeaveRequest(models.Model):
+    """A day off, asked for by the employee and decided by the owner.
+
+    An approved request is a fact about that day: it is never counted absent, with or
+    without a scan.
+    """
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    STATUSES = [
+        (PENDING, "Pending"),
+        (APPROVED, "Approved"),
+        (REJECTED, "Rejected"),
+    ]
+
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="leave_requests")
+    day = models.DateField()
+    note = models.CharField(max_length=200, blank=True)
+    status = models.CharField(max_length=10, choices=STATUSES, default=PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = "leave_requests"
+        ordering = ["day"]
+        constraints = [
+            models.UniqueConstraint(fields=["employee", "day"], name="leave_emp_day_uniq"),
+        ]
+        indexes = [models.Index(fields=["day", "status"], name="leave_day_status_idx")]
+
+    def __str__(self):
+        return f"{self.employee.name} {self.day} ({self.status})"
