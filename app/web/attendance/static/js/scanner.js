@@ -98,6 +98,8 @@ window.FaceGateScanner = (function () {
         if (stopAfterResult && response.ok && data.match) stop('result');
         return response;
       } catch (err) {
+        // A scan that fails because the camera was stopped is not an error to show.
+        if (!running) return null;
         setStatus('Camera or network error', 'error');
         onResult(null, { reason: 'client_error', message: err && err.message ? err.message : '' });
         return null;
