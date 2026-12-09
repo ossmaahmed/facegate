@@ -176,7 +176,9 @@
       try {
         const res = await postJSON('/api/leave', { day: day, note: noteInput ? noteInput.value : '' });
         if (res.status === 401) { window.location = '/login?next=/me'; return; }
-        if (!res.ok) {
+        // Only a real success reloads: an HTML answer (a redirect to the sign-in page,
+        // say) is not a saved leave request.
+        if (!res.ok || !res.data || !res.data.ok) {
           if (message) message.textContent = (res.data && res.data.message) || 'That day could not be asked for.';
           submit.disabled = false;
           return;

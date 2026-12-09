@@ -26,6 +26,8 @@ urlpatterns = [
     path("admin/logout/", views.admin_logout),
     path("schedule", views.schedule_page),
     path("schedule/", views.schedule_page),
+    path("logout", views.employee_logout),
+    path("logout/", views.employee_logout),
     path("me", views.me_page),
     path("me/", views.me_page),
     path("api/me/today", views.api_me_today),

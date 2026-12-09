@@ -14,6 +14,7 @@ from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from attendance import face_client, services
+from attendance.auth import EMPLOYEE_COOKIE
 from attendance.models import AttendanceRecord, Employee, LeaveRequest, Schedule
 
 
@@ -154,13 +155,13 @@ class LoginTests(TestCase):
         # The dashboard is still open in the same session.
         self.assertEqual(self.client.get("/admin").status_code, 200)
 
-    def test_an_employee_sign_in_replaces_an_owner_session(self):
+    def test_an_employee_sign_in_leaves_the_owner_session_open(self):
         employee, password = make_employee()
         login_owner(self.client)
         response = self.client.post("/login", {"username": employee.username, "password": password})
         self.assertRedirects(response, "/me", fetch_redirect_response=False)
-        # The owner session is gone, so the dashboard is closed again.
-        self.assertEqual(self.client.get("/admin").status_code, 302)
+        # The employee has their own cookie, so the dashboard stays open beside it.
+        self.assertEqual(self.client.get("/admin").status_code, 200)
         self.assertEqual(self.client.get("/me").status_code, 200)
 
     def test_employee_password_is_not_stored_in_the_clear(self):
@@ -203,13 +204,13 @@ class LoginTests(TestCase):
         self.assertIn("/admin/login", response["Location"])
         self.assertEqual(self.client.get("/api/admin/summary").status_code, 401)
 
-    def test_owner_sign_in_replaces_an_employee_session(self):
+    def test_the_owner_sign_in_leaves_the_employee_session_open(self):
         employee, password = make_employee()
         self.client.post("/login", {"username": employee.username, "password": password})
         login_owner(self.client)
         self.assertEqual(self.client.get("/admin").status_code, 200)
-        # The employee session is gone, so /me no longer opens.
-        self.assertEqual(self.client.get("/me").status_code, 302)
+        # The employee cookie is untouched, so /me still opens in the same browser.
+        self.assertEqual(self.client.get("/me").status_code, 200)
 
     def test_home_sends_a_signed_in_employee_to_their_own_page(self):
         employee, password = make_employee()
@@ -1268,6 +1269,73 @@ class OvertimeTests(TestCase):
         self.scan("check_out", 18, 0)
         set_schedule(self.today.weekday(), "09:00", "20:00")
         self.assertEqual(self.row()["overtime"], "1h 00m")
+
+
+class SessionSeparationTests(TestCase):
+    """An owner and an employee can be signed in on one browser at the same time.
+
+    The employee identity is its own signed cookie, so signing in as one no longer
+    destroys the other, and My attendance's sign-out leaves the dashboard alone.
+    """
+
+    def setUp(self):
+        self.client = Client()
+        self.today = timezone.localdate()
+        self.sara, self.password = make_employee("Sara Hassan")
+
+    def employee_in(self):
+        return self.client.post("/login", {"username": self.sara.username, "password": self.password})
+
+    def leave_day(self):
+        return (self.today + dt.timedelta(days=3)).isoformat()
+
+    def test_signing_in_as_an_employee_keeps_the_owner_signed_in(self):
+        login_owner(self.client)
+        self.assertEqual(self.client.get("/admin").status_code, 200)
+        self.employee_in()
+        self.assertEqual(self.client.get("/admin").status_code, 200)
+        self.assertEqual(self.client.get("/api/admin/summary").status_code, 200)
+        self.assertEqual(self.client.get("/me").status_code, 200)
+
+    def test_signing_in_as_the_owner_keeps_the_employee_signed_in(self):
+        self.employee_in()
+        login_owner(self.client)
+        self.assertEqual(self.client.get("/me").status_code, 200)
+        self.assertEqual(self.client.get("/admin").status_code, 200)
+
+    def test_a_leave_request_still_works_after_the_owner_signs_in(self):
+        self.employee_in()
+        login_owner(self.client)
+        response = post_json(self.client, "/api/leave", {"day": self.leave_day(), "note": "family"})
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["ok"])
+        self.assertEqual(LeaveRequest.objects.filter(employee=self.sara).count(), 1)
+
+    def test_the_leave_api_answers_json_instead_of_a_login_page(self):
+        response = post_json(self.client, "/api/leave", {"day": self.leave_day()})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["error"], "unauthorized")
+
+    def test_employee_sign_out_clears_only_the_employee(self):
+        login_owner(self.client)
+        self.employee_in()
+        self.assertEqual(self.client.get("/me").status_code, 200)
+        self.assertEqual(self.client.post("/logout").status_code, 302)
+        self.assertEqual(self.client.get("/me").status_code, 302)
+        self.assertEqual(self.client.get("/admin").status_code, 200)
+
+    def test_the_employee_cookie_is_signed_private_and_ages_out(self):
+        self.employee_in()
+        cookie = self.client.cookies[EMPLOYEE_COOKIE]
+        self.assertTrue(cookie.value)
+        self.assertEqual(int(cookie["max-age"]), settings.SESSION_COOKIE_AGE)
+        self.assertTrue(cookie["httponly"])
+        self.assertEqual(cookie["samesite"], "Lax")
+
+    def test_a_tampered_employee_cookie_signs_nobody_in(self):
+        self.employee_in()
+        self.client.cookies[EMPLOYEE_COOKIE] = "8:forged"
+        self.assertEqual(self.client.get("/me").status_code, 302)
 
 
 class NotStartedDayTests(TestCase):

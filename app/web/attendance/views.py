@@ -12,7 +12,18 @@ from django.views.decorators.csrf import ensure_csrf_cookie
 from django.views.decorators.http import require_GET, require_POST
 
 from . import face_client
-from .auth import admin_api, admin_page, credentials_ok, current_employee, employee_page, is_admin, next_url
+from .auth import (
+    admin_api,
+    admin_page,
+    credentials_ok,
+    current_employee,
+    employee_api,
+    employee_page,
+    forget_employee,
+    is_admin,
+    next_url,
+    remember_employee,
+)
 from .models import Employee
 from .services import (
     audit,
@@ -127,7 +138,8 @@ def admin_login(request):
         username = request.POST.get("username", "")
         password = request.POST.get("password", "")
         if credentials_ok(username, password):
-            request.session.flush()
+            # Rotate the session key without erasing anything else this browser holds.
+            request.session.cycle_key()
             request.session["is_admin"] = True
             audit("login_ok", request)
             return redirect(next_url(request, "/admin"))
@@ -153,18 +165,22 @@ def employee_login(request):
         password = request.POST.get("password", "")
         employee = employee_by_login(username, password)
         if employee is not None:
-            request.session.flush()
-            request.session["employee_id"] = employee.id
             audit("login_employee", request, employee=employee, detail=employee.name)
-            return redirect("/me")
+            return remember_employee(redirect("/me"), employee.id)
         if credentials_ok(username, password):
-            request.session.flush()
+            request.session.cycle_key()
             request.session["is_admin"] = True
             audit("login_ok", request)
             return redirect("/admin")
         audit("login_fail", request, detail=username[:60])
         error = sign_in_problem(username, password)
     return render(request, "attendance/employee_login.html", {"error": error})
+
+
+@require_POST
+def employee_logout(request):
+    """Sign out of My attendance only: the owner's session in this browser stays."""
+    return forget_employee(redirect("/login"))
 
 
 @require_POST
@@ -221,7 +237,7 @@ def api_schedule(request):
 
 
 @require_POST
-@employee_page
+@employee_api
 def api_leave(request):
     data = _json_body(request) or {}
     employee = current_employee(request)

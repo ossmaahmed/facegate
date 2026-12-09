@@ -27,7 +27,7 @@
           <div class="user-role">Employee</div>
         </div>
       </div>
-      <form class="logout-form" method="post" action="/admin/logout">{% csrf_token %}
+      <form class="logout-form" method="post" action="/logout">{% csrf_token %}
         <button type="submit"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</button>
       </form>
     </div>
@@ -53,7 +53,7 @@
       {% else %}
       <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
       {% endif %}
-      <form method="post" action="/admin/logout" class="inline">{% csrf_token %}
+      <form method="post" action="/logout" class="inline">{% csrf_token %}
         <button class="btn btn-2" type="submit"><svg viewBox="0 0 24 24"><path d="M15 12H3M7 8l-4 4 4 4"/><path d="M11 4h8a2 2 0 012 2v12a2 2 0 01-2 2h-8"/></svg>Sign out</button>
       </form>
     </header>
