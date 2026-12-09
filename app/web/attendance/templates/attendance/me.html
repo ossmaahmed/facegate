@@ -95,9 +95,9 @@
             </div>
             <div class="row-between"><span class="k">Your shift today</span><span class="v num" id="today-shift">{{ today.shift }}</span></div>
             <div class="row-between"><span class="k">Break window</span><span class="v num" id="today-break">{{ today.break_window|default:"None set" }}</span></div>
-            <div class="row-between"><span class="k">Break taken</span><span class="v num">{{ today.detail.break_text|default:"—" }}</span></div>
-            <div class="row-between"><span class="k">Check-out</span><span class="v num">{{ today.detail.check_out|default:"Not yet" }}</span></div>
-            <div class="row-between"><span class="k">Net hours so far</span><span class="v num">{{ today.detail.net|default:"0h 00m" }}</span></div>
+            <div class="row-between"><span class="k">Break taken</span><span class="v num" id="today-break-taken">{{ today.detail.break_text|default:"—" }}</span></div>
+            <div class="row-between"><span class="k">Check-out</span><span class="v num" id="today-check-out">{{ today.detail.check_out|default:"Not yet" }}</span></div>
+            <div class="row-between"><span class="k">Net hours so far</span><span class="v num" id="today-net">{{ today.detail.net|default:"0h 00m" }}</span></div>
             <div class="tp-hint" id="today-next">{{ today.next_step }}</div>
           </div>
         </div>

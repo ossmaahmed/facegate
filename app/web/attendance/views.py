@@ -413,9 +413,11 @@ def api_me_today(request):
         "status": detail.get("status"),
         "status_kind": detail.get("status_kind"),
         "check_in": detail.get("check_in") or "",
-        "break_taken": detail.get("break_text") or "",
-        "check_out": detail.get("check_out") or "",
-        "net": detail.get("net") or "",
+        # The same words the page shows, never an empty string: a repaint can then never
+        # blank a row it does not have a value for.
+        "break_taken": detail.get("break_text") or "—",
+        "check_out": detail.get("check_out") or "Not yet",
+        "net": detail.get("net") or "0h 00m",
     })
 
 

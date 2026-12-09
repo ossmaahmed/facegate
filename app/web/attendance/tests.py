@@ -963,6 +963,19 @@ class MyAttendanceTests(TestCase):
                                         recorded_at=at(self.today, 12, 0), score=0.8)
         self.assertIn("ends your break", services.employee_today(self.sara)["next_step"])
 
+    def test_the_live_panel_never_answers_with_an_empty_value(self):
+        """The page repaints from this answer, so every row has something to show."""
+        data = self.client.get("/api/me/today").json()
+        self.assertEqual(data["break_taken"], "—")
+        self.assertEqual(data["check_out"], "Not yet")
+        self.assertEqual(data["net"], "0h 00m")
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
+                                        recorded_at=at(self.today, 9, 0), score=0.8)
+        data = self.client.get("/api/me/today").json()
+        self.assertEqual(data["check_in"], "09:00")
+        self.assertEqual(data["check_out"], "Not yet")
+        self.assertNotEqual(data["net"], "")
+
     def test_a_disabled_employee_is_signed_out(self):
         self.sara.active = False
         self.sara.save(update_fields=["active"])

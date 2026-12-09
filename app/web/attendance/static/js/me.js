@@ -192,20 +192,41 @@
   const todayLine = document.getElementById('today-line');
   const todayShift = document.getElementById('today-shift');
   const todayBreak = document.getElementById('today-break');
+  const todayBreakTaken = document.getElementById('today-break-taken');
+  const todayCheckOut = document.getElementById('today-check-out');
+  const todayNet = document.getElementById('today-net');
   const todayNext = document.getElementById('today-next');
   const todayReminder = document.getElementById('today-reminder');
 
+  /* The panel is painted by the server first. A repaint only ever replaces a value with
+     a real one: an empty field in a partial or failed answer leaves what is on screen
+     alone rather than blanking the row. */
+  function paint(el, value) {
+    if (!el || typeof value !== 'string') return;
+    const text = value.trim();
+    if (!text) return;
+    el.textContent = text;
+  }
+
   async function refreshToday() {
-    const res = await window.FaceGate.getJSON('/api/me/today');
-    if (!res.ok || !res.data) return;
+    let res;
+    try {
+      res = await window.FaceGate.getJSON('/api/me/today');
+    } catch (err) {
+      return; // a network blip leaves the page as it is
+    }
+    if (!res || !res.ok || !res.data || typeof res.data !== 'object') return;
     const data = res.data;
-    if (todayLine) {
+    if (todayLine && data.shift) {
       todayLine.textContent = 'Your shift ' + data.shift
         + (data.break_window ? ', break ' + data.break_window : '');
     }
-    if (todayShift) todayShift.textContent = data.shift;
-    if (todayBreak) todayBreak.textContent = data.break_window || 'None set';
-    if (todayNext && data.next_step) todayNext.textContent = data.next_step;
+    paint(todayShift, data.shift);
+    paint(todayBreak, data.break_window);
+    paint(todayBreakTaken, data.break_taken);
+    paint(todayCheckOut, data.check_out);
+    paint(todayNet, data.net);
+    paint(todayNext, data.next_step);
     if (todayReminder) {
       const reminder = data.reminder || '';
       todayReminder.textContent = reminder;
