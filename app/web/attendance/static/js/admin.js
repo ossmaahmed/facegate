@@ -59,6 +59,8 @@
     if (row.inside && isToday) return '<span class="badge badge-ok"><span class="dot"></span>In</span>';
     if (row.inside) return '<span class="badge badge-warn"><span class="dot"></span>No check-out</span>';
     if (row.records) return '<span class="badge badge-out"><span class="dot"></span>Out</span>';
+    // The day has not reached check-in yet: nobody is absent before their shift starts.
+    if (row.waiting) return '<span class="badge badge-muted"><span class="dot"></span>Not started</span>';
     if (row.rest_day) return '<span class="badge badge-muted"><span class="dot"></span>Rest day</span>';
     return '<span class="badge badge-warn"><span class="dot"></span>Absent</span>';
   }

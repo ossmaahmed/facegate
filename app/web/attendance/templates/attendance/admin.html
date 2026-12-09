@@ -79,11 +79,13 @@
                   </td>
                   <td>
                     {% if not r.active %}<span class="badge badge-muted"><span class="dot"></span>Disabled</span>
+                    {% elif r.not_started %}<span class="badge badge-muted"><span class="dot"></span>Not yet started</span>
                     {% elif r.on_leave %}<span class="badge badge-leave"><span class="dot"></span>On leave</span>
                     {% elif r.on_break %}<span class="badge badge-info"><span class="dot"></span>On break</span>
                     {% elif r.inside and summary.is_today %}<span class="badge badge-ok"><span class="dot"></span>In</span>
                     {% elif r.inside %}<span class="badge badge-warn"><span class="dot"></span>No check-out</span>
                     {% elif r.records %}<span class="badge badge-out"><span class="dot"></span>Out</span>
+                    {% elif r.waiting %}<span class="badge badge-muted"><span class="dot"></span>Not started</span>
                     {% elif r.rest_day %}<span class="badge badge-muted"><span class="dot"></span>Rest day</span>
                     {% else %}<span class="badge badge-warn"><span class="dot"></span>Absent</span>{% endif %}
                   </td>

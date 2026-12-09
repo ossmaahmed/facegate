@@ -345,6 +345,18 @@ def earliest_check_in(payload):
     return max(start - dt.timedelta(minutes=settings.CHECKIN_EARLY_MINUTES), midnight).time()
 
 
+def _before_check_in(payload, local_now):
+    """True while the clock is still short of the moment a check-in would be accepted.
+
+    A day that has not opened yet is not an absence: at 07:00 with a 09:00 shift nobody
+    is late and nobody has missed anything.
+    """
+    earliest = earliest_check_in(payload)
+    if earliest is None:
+        return False
+    return local_now.time() < earliest
+
+
 def classify_scan(last, local_now, payload, break_taken=False):
     """What this scan means, worked out on the server.
 
@@ -748,6 +760,8 @@ def day_summary(day=None):
     )
 
     started = {emp.id: _started_on(emp) for emp in employees}
+    # Today, before check-in opens, nobody has missed anything yet.
+    before_check_in = live and _before_check_in(payload, timezone.localtime())
 
     by_emp = {}
     for record in records:
@@ -770,6 +784,7 @@ def day_summary(day=None):
             "on_leave": emp.id in on_leave_ids and not recs,
             "not_started": (not recs and started.get(emp.id) is not None
                             and day < started[emp.id]),
+            "waiting": bool(not recs and before_check_in and emp.active),
             "events": [{"kind": r.kind, "time": _fmt(r.recorded_at)} for r in recs],
             **facts,
         })
@@ -789,7 +804,7 @@ def day_summary(day=None):
         {"employee_id": r["employee_id"], "name": r["name"], "initials": r["initials"],
          "hue": r["hue"]}
         for r in rows if r["active"] and r["records"] == 0 and not r["on_leave"]
-        and not r["not_started"]
+        and not r["not_started"] and not r["waiting"]
     ]
     pending_leave = LeaveRequest.objects.filter(status=LeaveRequest.PENDING).count()
     notifications = []
@@ -966,6 +981,8 @@ def _day_status(facts, payload, day, today, live, leave_state=None, started_on=N
             return "Leave requested", "muted"
         if day > today:
             return "Not yet", "muted"
+        if day == today and _before_check_in(payload, timezone.localtime()):
+            return "Not started", "muted"
         return "Absent", "absent"
     if facts["late_minutes"] > 0:
         return f"Late by {facts['late_minutes']} min", "late"
@@ -1050,6 +1067,7 @@ def month_summary(employee, year=None, month=None, searched_day=None):
             leaves[request_row.day] = LeaveRequest.PENDING
 
     started_on = _started_on(employee)
+    local_now = timezone.localtime()
     rows = []
     worked_days = 0
     late_days = 0
@@ -1073,7 +1091,8 @@ def month_summary(employee, year=None, month=None, searched_day=None):
             leave_days += 1
         if (payload["working_day"] and not day_recs and day <= today
                 and not leave_state == LeaveRequest.APPROVED
-                and (started_on is None or day >= started_on)):
+                and (started_on is None or day >= started_on)
+                and not (day == today and _before_check_in(payload, local_now))):
             absent_days += 1
         net_seconds += facts["net_seconds"]
         overtime_seconds += facts["overtime_seconds"]

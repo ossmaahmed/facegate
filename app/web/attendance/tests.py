@@ -811,6 +811,8 @@ class SummaryTests(TestCase):
         self.assertEqual(Client().get("/api/admin/summary").status_code, 401)
 
     def test_absent_and_totals(self):
+        # After check-in opens, so a missing scan really is an absence.
+        freeze_clock(self, at(timezone.localdate(), 10, 0))
         AttendanceRecord.objects.create(employee=self.sara, kind="check_in", recorded_at=timezone.now(), score=0.7)
         data = self.client.get("/api/admin/summary").json()
         self.assertEqual(data["totals"]["employees"], 2)
@@ -1154,6 +1156,7 @@ class LeaveTests(TestCase):
         self.assertEqual(summary["totals"]["leave"], 1)
 
     def test_a_rejected_day_is_absent_again(self):
+        freeze_clock(self, at(self.today, 10, 0))
         leave = LeaveRequest.objects.create(employee=self.sara, day=self.today, status=LeaveRequest.APPROVED)
         LeaveRequest.objects.filter(id=leave.id).update(status=LeaveRequest.REJECTED)
         data = self.owner.get("/api/admin/summary").json()
@@ -1163,6 +1166,7 @@ class LeaveTests(TestCase):
         self.assertEqual(summary["totals"]["leave"], 0)
 
     def test_a_pending_day_is_still_absent(self):
+        freeze_clock(self, at(self.today, 10, 0))
         LeaveRequest.objects.create(employee=self.sara, day=self.today, status=LeaveRequest.PENDING)
         data = self.owner.get("/api/admin/summary").json()
         self.assertEqual([row["name"] for row in data["absent"]], ["Sara Hassan"])
@@ -1266,6 +1270,66 @@ class OvertimeTests(TestCase):
         self.assertEqual(self.row()["overtime"], "1h 00m")
 
 
+class NotStartedDayTests(TestCase):
+    """A day that has not reached check-in is not an absence.
+
+    At 07:00 with a 09:00 shift and check-in opening at 08:30, nobody has missed
+    anything: the day reads "Not started" instead of "Absent", and it is not counted in
+    the Absent total or in the "has not arrived" notifications.
+    """
+
+    def setUp(self):
+        login_owner(self.client)
+        self.today = timezone.localdate()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=0)
+        self.sara, self.password = make_employee("Sara Hassan")
+
+    def test_before_the_shift_the_day_is_not_started(self):
+        freeze_clock(self, at(self.today, 7, 0))
+        row = services.month_summary(self.sara)["days"][0]
+        self.assertEqual(row["status"], "Not started")
+        self.assertEqual(row["status_kind"], "muted")
+
+    def test_a_minute_before_check_in_opens_is_still_not_started(self):
+        freeze_clock(self, at(self.today, 8, 29))
+        self.assertEqual(services.month_summary(self.sara)["days"][0]["status"], "Not started")
+
+    def test_once_check_in_opens_an_empty_day_is_absent(self):
+        freeze_clock(self, at(self.today, 8, 30))
+        row = services.month_summary(self.sara)["days"][0]
+        self.assertEqual(row["status"], "Absent")
+        self.assertEqual(row["status_kind"], "absent")
+
+    def test_the_dashboard_does_not_count_it_absent(self):
+        freeze_clock(self, at(self.today, 7, 0))
+        data = self.client.get("/api/admin/summary").json()
+        self.assertEqual(data["totals"]["absent"], 0)
+        self.assertEqual(data["absent"], [])
+        self.assertTrue(data["per_employee"][0]["waiting"])
+        self.assertFalse([n for n in data["notifications"] if "has not arrived" in n["title"]])
+
+    def test_the_dashboard_page_says_not_started_before_the_first_repaint(self):
+        freeze_clock(self, at(self.today, 7, 0))
+        response = self.client.get("/admin")
+        self.assertContains(response, "Not started")
+        self.assertContains(response, 'data-stat="absent">0<')
+
+    def test_the_employee_page_says_not_started(self):
+        freeze_clock(self, at(self.today, 7, 0))
+        client = Client()
+        client.post("/login", {"username": self.sara.username, "password": self.password})
+        response = client.get("/me")
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Not started")
+
+    def test_a_scan_later_in_the_day_still_reads_normally(self):
+        freeze_clock(self, at(self.today, 9, 5))
+        AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
+                                        recorded_at=at(self.today, 9, 0), score=0.9)
+        row = services.month_summary(self.sara)["days"][0]
+        self.assertNotEqual(row["status"], "Not started")
+
+
 class NotificationTests(TestCase):
     def setUp(self):
         login_owner(self.client)
@@ -1284,6 +1348,7 @@ class NotificationTests(TestCase):
         self.assertIn("Sara Hassan arrived late", self.titles())
 
     def test_an_absence_is_notified(self):
+        freeze_clock(self, at(self.today, 10, 0))
         self.assertIn("Omar Adel has not arrived", self.titles())
 
     def test_a_pending_leave_request_is_notified(self):
