@@ -10,8 +10,6 @@ import os
 
 import numpy as np
 
-from liveness import eye_ratio
-
 log = logging.getLogger("face-service")
 
 
@@ -41,8 +39,12 @@ class InsightFaceBackend:
         return emb / np.linalg.norm(emb)
 
 
-    def eye_ratio(self, image_bytes: bytes):
-        """Eyes-to-skin brightness ratio for one frame, or None when no face is found."""
+    def turn_measure(self, image_bytes: bytes):
+        """How far the nose sits off the middle of the eye line, from the five keypoints.
+
+        Positive means the person turned to their own right. None when no face is found
+        or the eyes are too close together to measure.
+        """
         import cv2
 
         arr = np.frombuffer(image_bytes, dtype=np.uint8)
@@ -53,34 +55,20 @@ class InsightFaceBackend:
         if not faces:
             return None
         face = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
-        left, right = face.kps[0], face.kps[1]
-        gap = float(np.linalg.norm(np.asarray(right, dtype=np.float64) - np.asarray(left, dtype=np.float64)))
-        if gap <= 0:
+        kps = np.asarray(face.kps, dtype=np.float64)
+        if kps.shape[0] < 3:
             return None
-        half = max(2, int(gap * 0.18))
-
-        def box_mean(cx, cy, height):
-            x0 = max(0, int(cx - half))
-            x1 = min(img.shape[1], int(cx + half))
-            y0 = max(0, int(cy - height))
-            y1 = min(img.shape[0], int(cy + height))
-            if x1 <= x0 or y1 <= y0:
-                return None
-            patch = img[y0:y1, x0:x1]
-            if patch.size == 0:
-                return None
-            return float(patch.mean())
-
-        eyes = [m for m in (box_mean(left[0], left[1], half), box_mean(right[0], right[1], half)) if m is not None]
-        skin = [
-            m for m in (
-                box_mean(left[0], left[1] + gap * 0.45, half),
-                box_mean(right[0], right[1] + gap * 0.45, half),
-            ) if m is not None
-        ]
-        if not eyes or not skin:
+        left, right, nose = kps[0], kps[1], kps[2]
+        axis = right - left
+        span = float(axis @ axis)
+        if span <= 0:
             return None
-        return eye_ratio(sum(eyes) / len(eyes), sum(skin) / len(skin))
+        # Where the nose lands along the eye line: 0 at one eye, 1 at the other, 0.5 dead
+        # centre. The projection is scale free, so distance and image size drop out.
+        where = float((nose - left) @ axis) / span
+        if not np.isfinite(where):
+            return None
+        return (0.5 - where) * 2.0
 
 
 class StubBackend:
@@ -93,8 +81,8 @@ class StubBackend:
         emb = np.random.default_rng(seed).standard_normal(512).astype(np.float32)
         return emb / np.linalg.norm(emb)
 
-    def eye_ratio(self, image_bytes: bytes):
-        # The stub has no model, so it cannot see a face and cannot see a blink either.
+    def turn_measure(self, image_bytes: bytes):
+        # The stub has no model, so it cannot see a face and cannot see a turn either.
         return None
 
 

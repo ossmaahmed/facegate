@@ -10,15 +10,12 @@ window.FaceGateScanner = (function () {
 
   const DEFAULT_INTERVAL_MS = 1200;
   const DEFAULT_IDLE_MS = 120000; // two minutes
-  // A scan is a short burst rather than one frame: the face-service needs a few frames
-  // to see a blink, which is what separates a person from a photo of one.
-  // About three seconds of frames: a blink is easy to miss in one and a half, and the
-  // face-service needs to see the eyes open again on both sides of it.
+  // A scan is a short burst rather than one frame: the face-service needs a few frames to
+  // see the head turn, which is what separates a person from a photo of one.
+  // About a second and a half of frames: long enough to face the camera and then turn.
   const BURST_FRAMES = 16;
-  // About 1.2 seconds of frames. A blink is closed for 100-150 ms, so the old 220 ms
-  // spacing landed inside the closure about half the time and caught it half-shut when
-  // it did. At this spacing a normal blink is two or three frames, which is what the
-  // detector is built to see.
+  // About 75 ms between frames. A turn takes a few hundred milliseconds, so a burst this
+  // long holds the face looking straight ahead and then several frames of the turn.
   const BURST_GAP_MS = 75;
 
   function mount(options) {
@@ -127,36 +124,43 @@ window.FaceGateScanner = (function () {
       }
     }
 
-    /* A face that matched but did not blink yet: watch fresh bursts for one.
+    /* A face that matched but has not turned yet: watch fresh bursts for the turn.
 
-       /api/liveness answers blink or no blink for the burst it was given, so the page can
-       say what is happening at each step and invite another try, instead of holding the
-       same prompt until the person gives up. The token is what lets /api/record write the
-       scan afterwards without matching the face a second time. */
-    async function watchBlink(token, options) {
+       /api/turn answers turn or no turn for the burst it was given, so the page can say
+       what is happening at each step and ask again instead of holding one prompt until
+       the person gives up. The direction arrives with the token, so the page cannot pick
+       the one it happens to have on video, and the pass /api/turn returns is the only
+       thing /api/record accepts. */
+    async function watchTurn(token, direction, options) {
       const step = options || {};
       const tries = step.tries || 3;
+      const word = direction === 'left' ? 'left' : 'right';
       // The last answer from the server, so giving up can say what the camera measured
       // instead of only that nothing was seen.
       let lastMiss = null;
       try {
         for (let attempt = 1; attempt <= tries; attempt += 1) {
-          if (!running) return null;
-          if (step.onTrying) step.onTrying(attempt);
+          if (!running) {
+            // The camera stopped under us. Say that, instead of leaving the last attempt's
+            // message on screen as if the check were still running.
+            if (step.onStopped) step.onStopped();
+            return null;
+          }
+          if (step.onTrying) step.onTrying(attempt, word);
           const burst = await captureBurst();
           let response;
           try {
-            response = await postJSON('/api/liveness', { token: token, frames: burst.frames, gap_ms: burst.gapMs });
+            response = await postJSON('/api/turn', { token: token, frames: burst.frames, gap_ms: burst.gapMs });
           } catch (err) {
             if (step.onError) step.onError(err);
             return null;
           }
           const data = (response && response.data) || {};
-          if (response && response.ok && data.blink) {
-            if (step.onBlink) step.onBlink();
+          if (response && response.ok && data.turn) {
+            if (step.onTurned) step.onTurned();
             let recorded;
             try {
-              recorded = await postJSON('/api/record', { token: token });
+              recorded = await postJSON('/api/record', { token: data.token });
             } catch (err) {
               if (step.onError) step.onError(err);
               return null;
@@ -169,9 +173,9 @@ window.FaceGateScanner = (function () {
             return null;
           }
           lastMiss = data;
-          if (step.onMiss) step.onMiss(attempt, tries);
-          // Let the "did not catch one" line be read before the next try starts,
-          // otherwise it is replaced in the same frame and nobody ever sees it.
+          if (step.onMiss) step.onMiss(attempt, tries, data);
+          // Let the "did not catch it" line be read before the next try starts, otherwise
+          // it is replaced in the same frame and nobody ever sees it.
           if (attempt < tries) await sleep(900);
         }
         if (step.onGiveUp) step.onGiveUp(lastMiss);
@@ -196,7 +200,7 @@ window.FaceGateScanner = (function () {
       if (document.hidden && running) stop('hidden');
     });
 
-    return { start, stop, scan, pause, isRunning, setStatus, watchBlink, captureBurst };
+    return { start, stop, scan, pause, isRunning, setStatus, watchTurn, captureBurst };
   }
 
   return { mount };

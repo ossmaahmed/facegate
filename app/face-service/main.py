@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 import db
 from backend import load_backend
-from liveness import DEFAULT_FRAME_MS, analyse
+from liveness import DEFAULT_FRAME_MS, judge
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("face-service")
@@ -54,10 +54,12 @@ class VerifyIn(BaseModel):
     image_b64: str
 
 
-class LivenessIn(BaseModel):
+class TurnIn(BaseModel):
     frames: list[str]
-    # How far apart the burst's frames really were, in milliseconds. The page measures
-    # it, encode time included, so "eyes held shut" can stay a time budget.
+    # The direction the page asked for: "left" or "right", from the person's own view.
+    direction: str
+    # How far apart the burst's frames really were, in milliseconds, as the page measured
+    # it. Only used for the report today.
     gap_ms: int | None = None
 
 
@@ -149,31 +151,33 @@ def verify(body: VerifyIn):
 MAX_LIVENESS_FRAMES = int(os.environ.get("LIVENESS_MAX_FRAMES", "16"))
 
 
-@app.post("/liveness")
-def liveness(body: LivenessIn):
-    """Does this burst of frames contain a blink?"""
+@app.post("/turn")
+def turn(body: TurnIn):
+    """Did this burst show the head turning the way the page asked?"""
+    if body.direction not in ("left", "right"):
+        raise HTTPException(status_code=400, detail="direction must be left or right")
     frames = body.frames[:MAX_LIVENESS_FRAMES]
-    ratios = []
+    turns = []
     for frame in frames:
         try:
-            ratios.append(state["backend"].eye_ratio(_decode(frame)))
+            turns.append(state["backend"].turn_measure(_decode(frame)))
         except HTTPException:
-            ratios.append(None)
-    report = analyse(ratios, frame_ms=body.gap_ms or DEFAULT_FRAME_MS)
-    # A miss is logged loudly and with the numbers: best_rise against needed is what
-    # tells a threshold that is too high from a room that is too dark or a face the
-    # landmarks never landed on (seen low).
-    logger = log.info if report["blink"] else log.warning
+            turns.append(None)
+    report = judge(turns, body.direction, frame_ms=body.gap_ms or DEFAULT_FRAME_MS)
+    # A miss is logged loudly and with the numbers: best_turn against needed is what
+    # tells a threshold that is too high from a head that turned the other way (which
+    # would mean the direction is wired backwards) from a face the detector never found.
+    logger = log.info if report["turn"] else log.warning
     logger(
-        "liveness blink=%s reason=%s frames=%s seen=%s distinct=%s gap_ms=%s "
-        "max_closed=%s best_rise=%s needed=%s open_ratio=%s jitter=%s",
-        report["blink"], report["reason"], report["frames"], report["seen"],
-        report["distinct"], report["frame_ms"], report["max_closed_frames"],
-        report["best_rise"], report["needed"], report["open_ratio"], report["jitter"],
+        "turn ok=%s reason=%s dir=%s frames=%s seen=%s distinct=%s gap_ms=%s "
+        "best_turn=%s needed=%s other_way=%s",
+        report["turn"], report["reason"], report["direction"], report["frames"],
+        report["seen"], report["distinct"], report["frame_ms"], report["best_turn"],
+        report["needed"], report["other_way"],
     )
     return {
         **report,
-        "ratios": [None if ratio is None else round(ratio, 3) for ratio in ratios],
+        "turns": [None if value is None else round(value, 3) for value in turns],
     }
 
 

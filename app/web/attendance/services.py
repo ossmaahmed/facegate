@@ -365,6 +365,10 @@ def classify_scan(last, local_now, payload, break_taken=False):
     a day: check-in, break start, break end, check-out, and the break has to sit inside
     the configured break window and happens once.
     """
+    if payload and payload.get("working_day") is False:
+        # The admin defines the rest days, so a scan on one records nothing: there is no
+        # shift to be early for, late for, or inside.
+        return None, "rest_day"
     if last is None:
         earliest = earliest_check_in(payload)
         if payload and payload.get("working_day") and earliest is not None and local_now.time() < earliest:
@@ -402,9 +406,10 @@ def late_for(local_now, payload):
 def record_attendance(employee_id, score):
     """Record a scan. Returns (record, status).
 
-    status is None, "duplicate", "inactive", "too_early" or "done". Nothing is written
-    for the last four: a scan inside the cooldown keeps the previous record, a scan
-    before check-in opens is refused, and a scan after the day's check-out is refused.
+    status is None, "duplicate", "inactive", "too_early", "rest_day" or "done". Nothing is
+    written for the last five: a scan inside the cooldown keeps the previous record, a scan
+    before check-in opens is refused, a scan on a day the admin set as a rest day is
+    refused, and a scan after the day's check-out is refused.
     """
     now = timezone.now()
     local_now = timezone.localtime(now)

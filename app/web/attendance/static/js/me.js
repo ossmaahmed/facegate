@@ -26,7 +26,7 @@
   // The result line has to survive the stop that follows it, so it is kept here and
   // painted again once the camera has finished shutting down.
   let lastLine = { text: 'Camera off', state: 'idle' };
-  // One blink watch at a time, so two scans in flight cannot talk over each other.
+  // One turn watch at a time, so two scans in flight cannot talk over each other.
   let watching = false;
 
   function say(text, state) {
@@ -46,6 +46,13 @@
       if (!on) {
         if (reason === 'result') {
           say(lastLine.text, lastLine.state); // the camera stopped because the scan landed
+          return;
+        }
+        if (state === 'error') {
+          // The real reason, not a blank "Camera off": a refused permission and a camera
+          // another program is holding look like nothing at all otherwise.
+          say('Camera unavailable', 'error');
+          if (nextStep) nextStep.textContent = 'The camera could not start: ' + (reason || 'unknown reason') + '.';
           return;
         }
         say(reason === 'idle'
@@ -89,8 +96,8 @@
         againBtn.hidden = false;
         return;
       }
-      if (data.reason === 'no_blink') {
-        watchBlink(data.token);
+      if (data.reason === 'turn_needed') {
+        watchTurn(data.token, data.direction);
         return;
       }
       if (data.reason === 'too_early') {
@@ -111,39 +118,42 @@
       say('Looking for a face', 'idle');
   }
 
-  /* The face is known, only the blink is missing. Say what happens at each step and ask
-     for another try instead of repeating the same prompt. */
-  function watchBlink(token) {
+  /* The face is known, only the turn is missing. Say what to do at each step and ask
+     again instead of repeating the same prompt. */
+  function watchTurn(token, direction) {
     if (watching) return;
     scanner.pause(true);
-    say('Blink to confirm', 'warn');
-    if (nextStep) nextStep.textContent = 'Hold still and blink once. A photo cannot blink.';
+    const ask = 'Turn your head to your ' + (direction === 'left' ? 'left' : 'right') + '.';
+    say('Turn your head', 'warn');
+    if (nextStep) nextStep.textContent = ask + ' A printed photo cannot turn.';
     if (!token) return;
     watching = true;
-    scanner.watchBlink(token, {
+    scanner.watchTurn(token, direction, {
       tries: 3,
       onTrying: (attempt) => {
-        say('Watching for a blink', 'warn');
-        if (nextStep) nextStep.textContent = attempt === 1
-          ? 'Hold still and blink once. A photo cannot blink.'
-          : 'One more time: look at the camera and blink once.';
+        say('Watching for the turn', 'warn');
+        if (nextStep) nextStep.textContent = attempt === 1 ? ask : 'One more time: ' + ask;
       },
-      onBlink: () => {
-        say('Blink detected, checking...', 'ok');
-        if (nextStep) nextStep.textContent = 'Blink detected, checking...';
+      onTurned: () => {
+        say('Turn seen, checking...', 'ok');
+        if (nextStep) nextStep.textContent = 'Turn seen, checking...';
       },
-      onMiss: () => {
-        say("Didn't catch a blink", 'warn');
-        if (nextStep) nextStep.textContent = "Didn't catch a blink. Try again: look at the camera and blink once.";
+      onMiss: (attempt, tries, data) => {
+        say("Didn't catch the turn", 'warn');
+        if (nextStep) nextStep.textContent = (data && data.note ? data.note + ' ' : '') + ask;
       },
       onGiveUp: (last) => {
-        say('No blink seen', 'warn');
+        say('No turn seen', 'warn');
         if (nextStep) {
           nextStep.textContent = (last && last.message)
             ? last.message
-            : 'No blink seen. Press Scan now to try again.';
+            : 'No turn seen. Press Scan now to try again.';
         }
         againBtn.hidden = false;
+      },
+      onStopped: () => {
+        say('Camera off', 'idle');
+        if (nextStep) nextStep.textContent = 'The camera stopped. Press Start camera to try again.';
       },
       onError: (err) => {
         const expired = err && err.reason === 'expired';

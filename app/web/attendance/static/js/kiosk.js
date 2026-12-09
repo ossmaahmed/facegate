@@ -18,10 +18,10 @@
   const frameEl = document.getElementById('camera-frame');
 
   const OVERLAY_MS = 6500;
-  const HINT_READY = 'Stand in front of the camera, look at it and blink once. Scanning starts automatically.';
+  const HINT_READY = 'Stand in front of the camera and follow the instruction on screen.';
 
   let overlayTimer = null;
-  // One blink watch at a time: a scan already in flight when the first watch started
+  // One turn watch at a time: a scan already in flight when the first watch started
   // would otherwise open a second one and the two would overwrite each other's messages.
   let watching = false;
 
@@ -154,8 +154,8 @@
           meta: 'Sign in, open Add employee, and capture a photo.',
         });
         break;
-      case 'no_blink':
-        watchBlink(data.token);
+      case 'turn_needed':
+        watchTurn(data.token, data.direction);
         break;
       case 'too_early':
         scanner.setStatus('Too early to check in', 'warn');
@@ -190,36 +190,39 @@
     }
   }
 
-  /* The face is known, only the blink is missing. Say what happens at each step and ask
-     for another try, rather than sitting on one prompt forever. */
-  function watchBlink(token) {
+  /* The face is known, only the turn is missing. Say what to do at each step and ask
+     again, rather than sitting on one prompt forever. */
+  function watchTurn(token, direction) {
     if (watching) return;
     scanner.pause(true);
-    scanner.setStatus('Blink to confirm', 'warn');
-    hintEl.textContent = 'Hold still and blink once. A printed photo cannot blink.';
+    const ask = 'Turn your head to your ' + (direction === 'left' ? 'left' : 'right') + '.';
+    scanner.setStatus('Turn your head', 'warn');
+    hintEl.textContent = ask + ' A printed photo cannot turn.';
     if (!token) return;
     watching = true;
-    scanner.watchBlink(token, {
+    scanner.watchTurn(token, direction, {
       tries: 3,
       onTrying: (attempt) => {
-        scanner.setStatus('Watching for a blink', 'warn');
-        hintEl.textContent = attempt === 1
-          ? 'Hold still and blink once. A photo cannot blink.'
-          : 'One more time: look at the camera and blink once.';
+        scanner.setStatus('Watching for the turn', 'warn');
+        hintEl.textContent = attempt === 1 ? ask : 'One more time: ' + ask;
       },
-      onBlink: () => {
-        scanner.setStatus('Blink detected, checking...', 'ok');
-        hintEl.textContent = 'Blink detected, checking...';
+      onTurned: () => {
+        scanner.setStatus('Turn seen, checking...', 'ok');
+        hintEl.textContent = 'Turn seen, checking...';
       },
-      onMiss: () => {
-        scanner.setStatus("Didn't catch a blink", 'warn');
-        hintEl.textContent = "Didn't catch a blink. Try again: look at the camera and blink once.";
+      onMiss: (attempt, tries, data) => {
+        scanner.setStatus("Didn't catch the turn", 'warn');
+        hintEl.textContent = (data && data.note ? data.note + ' ' : '') + ask;
       },
       onGiveUp: (last) => {
-        scanner.setStatus('No blink seen', 'warn');
+        scanner.setStatus('No turn seen', 'warn');
         hintEl.textContent = (last && last.message)
           ? last.message
-          : 'No blink seen. Stand in the oval, then blink once when it says Blink to confirm.';
+          : 'No turn seen. Stand in the oval, then turn your head when it asks.';
+      },
+      onStopped: () => {
+        scanner.setStatus('Camera off', 'idle');
+        hintEl.textContent = 'The camera stopped. Press Start camera when the next person arrives.';
       },
       onError: (err) => {
         const expired = err && err.reason === 'expired';

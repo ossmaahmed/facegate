@@ -76,6 +76,29 @@ def set_schedule(weekday, start, end, break_start=None, break_end=None, working_
     return row
 
 
+def scan_through(client, match, turn_report=None):
+    """A whole scan the way the page does it: match, the turn it asked for, then the record.
+
+    Returns the response that decided the outcome: the verify answer when the face did not
+    match, the turn answer when the burst did not show a turn, and the record answer when
+    it did.
+    """
+    with mock.patch("attendance.views.face_client.verify", return_value=match):
+        asked = post_json(client, "/api/verify", {"frames": FRAMES})
+    data = asked.json()
+    if data.get("reason") != "turn_needed":
+        return asked
+    report = turn_report
+    if report is None:
+        report = {"turn": True, "direction": data.get("direction"), "seen": 16,
+                  "best_turn": 0.9, "needed": 0.5}
+    with mock.patch("attendance.views.face_client.turn", return_value=report):
+        watched = post_json(client, "/api/turn", {"token": data["token"], "frames": FRAMES})
+    if not watched.json().get("turn"):
+        return watched
+    return post_json(client, "/api/record", {"token": watched.json()["token"]})
+
+
 class LoginTests(TestCase):
     def test_login_page_renders(self):
         response = self.client.get("/admin/login")
@@ -483,10 +506,8 @@ class ScanRuleTests(TestCase):
 
     def test_an_early_scan_writes_nothing_and_says_why(self):
         match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
-        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 7, 0)), \
-             mock.patch("attendance.views.face_client.verify", return_value=match), \
-             mock.patch("attendance.views.face_client.liveness", return_value={"blink": True}):
-            data = post_json(Client(), "/api/verify", {"frames": FRAMES}).json()
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 7, 0)):
+            data = scan_through(Client(), match).json()
         self.assertEqual(data["reason"], "too_early")
         self.assertEqual(data["shift_start"], "09:00")
         self.assertEqual(data["earliest"], "08:30")
@@ -494,11 +515,13 @@ class ScanRuleTests(TestCase):
         self.assertIn("08:30", data["message"])
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
-    def test_a_rest_day_never_refuses_a_scan_for_being_early(self):
+    def test_a_rest_day_records_nothing_however_early_it_is(self):
+        # The admin's rest day wins over the early rule: the scan is not "too early", it is
+        # a day nobody is expected in, so it records nothing and says which it is.
         set_schedule(self.today.weekday(), "09:00", "17:00", working_day=False)
         kind, reason = services.classify_scan(None, at(self.today, 6, 0), services.schedule_payload(self.today))
-        self.assertEqual(kind, AttendanceRecord.CHECK_IN)
-        self.assertIsNone(reason)
+        self.assertIsNone(kind)
+        self.assertEqual(reason, "rest_day")
 
     # Rule 2: five minutes of grace after the shift start.
 
@@ -697,10 +720,8 @@ class VerifyTests(TestCase):
         self.employee, self.password = make_employee()
         self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.71}
 
-    def verify(self, result, client=None, blink=True):
-        with mock.patch("attendance.views.face_client.verify", return_value=result), \
-             mock.patch("attendance.views.face_client.liveness", return_value={"blink": blink}):
-            return post_json(client or self.client, "/api/verify", {"frames": FRAMES})
+    def verify(self, result, client=None):
+        return scan_through(client or self.client, result)
 
     def test_no_employees_enrolled(self):
         Employee.objects.all().delete()
@@ -1077,8 +1098,8 @@ class DayLogTests(TestCase):
             self.assertContains(response, fragment)
 
 
-class LivenessTests(TestCase):
-    """A face only counts once the burst shows a blink."""
+class TurnTests(TestCase):
+    """A face only counts once the burst shows the head turning the way the page asked."""
 
     def setUp(self):
         self.client = Client()
@@ -1088,33 +1109,79 @@ class LivenessTests(TestCase):
         self.employee, _ = make_employee()
         self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
 
-    def test_a_photo_that_never_blinks_records_nothing(self):
-        with mock.patch("attendance.views.face_client.verify", return_value=self.match), \
-             mock.patch("attendance.views.face_client.liveness", return_value={"blink": False}):
-            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["reason"], "no_blink")
+    def ask(self):
+        with mock.patch("attendance.views.face_client.verify", return_value=self.match):
+            data = post_json(self.client, "/api/verify", {"frames": FRAMES}).json()
+        self.assertEqual(data["reason"], "turn_needed")
+        return data
+
+    def test_a_matched_face_is_asked_to_turn_and_nothing_is_written_yet(self):
+        data = self.ask()
+        self.assertIn(data["direction"], ("left", "right"))
+        self.assertTrue(data["token"])
+        self.assertIn(data["direction"], data["message"])
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
-    def test_a_stranger_is_not_asked_to_blink(self):
+    def test_the_direction_is_drawn_at_random_and_both_happen(self):
+        seen = {self.ask()["direction"] for _ in range(40)}
+        self.assertEqual(seen, {"left", "right"})
+
+    def test_a_stranger_is_not_asked_to_turn(self):
         with mock.patch("attendance.views.face_client.verify",
                         return_value={"match": False, "reason": "no_match", "score": 0.2}), \
-             mock.patch("attendance.views.face_client.liveness") as live:
+             mock.patch("attendance.views.face_client.turn") as turn:
             response = post_json(self.client, "/api/verify", {"frames": FRAMES})
         self.assertEqual(response.json()["reason"], "no_match")
-        live.assert_not_called()
+        self.assertNotIn("token", response.json())
+        turn.assert_not_called()
 
     def test_a_burst_is_required(self):
         self.assertEqual(post_json(self.client, "/api/verify", {"image_b64": "AAAA"}).status_code, 400)
         self.assertEqual(post_json(self.client, "/api/verify", {"frames": ["AAAA"]}).status_code, 400)
         self.assertEqual(post_json(self.client, "/api/verify", {"frames": []}).status_code, 400)
 
-    def test_a_blink_lets_the_scan_through(self):
-        with mock.patch("attendance.views.face_client.verify", return_value=self.match), \
-             mock.patch("attendance.views.face_client.liveness", return_value={"blink": True}):
-            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
-        self.assertEqual(response.json()["kind"], "check_in")
+    def test_a_still_photo_that_does_not_turn_records_nothing(self):
+        data = self.ask()
+        with mock.patch("attendance.views.face_client.turn", return_value={
+                "turn": False, "reason": "not_turned", "seen": 16, "frames": 16,
+                "best_turn": 0.08, "needed": 0.5, "other_way": 0.05}):
+            watched = post_json(self.client, "/api/turn", {"token": data["token"], "frames": FRAMES})
+        self.assertEqual(watched.status_code, 200)
+        body = watched.json()
+        self.assertFalse(body["turn"])
+        self.assertEqual(body["reason"], "not_turned")
+        self.assertIn("0.08", body["note"])
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_a_turn_lets_the_scan_through(self):
+        data = self.ask()
+        with mock.patch("attendance.views.face_client.turn", return_value={
+                "turn": True, "seen": 16, "best_turn": 0.9, "needed": 0.5}):
+            watched = post_json(self.client, "/api/turn", {"token": data["token"], "frames": FRAMES}).json()
+        self.assertTrue(watched["turn"])
+        recorded = post_json(self.client, "/api/record", {"token": watched["token"]})
+        self.assertEqual(recorded.json()["kind"], "check_in")
         self.assertEqual(AttendanceRecord.objects.count(), 1)
+
+    def test_the_challenge_token_cannot_record_without_the_turn(self):
+        data = self.ask()
+        refused = post_json(self.client, "/api/record", {"token": data["token"]})
+        self.assertEqual(refused.status_code, 400)
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_the_direction_the_page_was_given_reaches_the_face_service(self):
+        data = self.ask()
+        with mock.patch("attendance.views.face_client.turn", return_value={"turn": True}) as turn:
+            post_json(self.client, "/api/turn", {"token": data["token"], "frames": FRAMES, "gap_ms": 75})
+        self.assertEqual(turn.call_args[0][1], data["direction"])
+        self.assertEqual(turn.call_args[0][2], 75)
+
+    def test_a_rest_day_records_nothing(self):
+        set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0, working_day=False)
+        response = scan_through(self.client, self.match)
+        self.assertEqual(response.json()["reason"], "rest_day")
+        self.assertIn("rest day", response.json()["message"])
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
 
 
 class LeaveTests(TestCase):
@@ -1580,12 +1647,12 @@ class NotStartedTests(TestCase):
         self.assertContains(self.client.get(f"/admin/archive/{employee.id}"), "Not yet started")
 
 
-class BlinkWatchTests(TestCase):
-    """The two-step path: the face matched, the burst missed the blink, the person retries.
+class TurnWatchTests(TestCase):
+    """The two-step path: the face matched, the burst did not show the turn, the person retries.
 
-    Watching for the blink is its own request so the page can say "Blink detected,
-    checking..." the moment one is seen, and so a missed blink can invite another try
-    instead of repeating one prompt forever. Nothing is written until /api/record.
+    Judging the turn is its own request so the page can say "Turn seen, checking..." the
+    moment it lands, and so a missed turn can invite another try instead of repeating one
+    prompt forever. Nothing is written until /api/record.
     """
 
     def setUp(self):
@@ -1596,68 +1663,50 @@ class BlinkWatchTests(TestCase):
         self.employee, _ = make_employee()
         self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
 
-    def miss_a_blink(self):
-        with mock.patch("attendance.views.face_client.verify", return_value=self.match), \
-             mock.patch("attendance.views.face_client.liveness", return_value={"blink": False}):
-            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
-        data = response.json()
-        self.assertEqual(data["reason"], "no_blink")
+    def ask(self):
+        with mock.patch("attendance.views.face_client.verify", return_value=self.match):
+            data = post_json(self.client, "/api/verify", {"frames": FRAMES}).json()
+        self.assertEqual(data["reason"], "turn_needed")
         return data
 
-    def test_a_missed_blink_hands_back_a_token_and_writes_nothing(self):
-        data = self.miss_a_blink()
-        self.assertTrue(data["token"])
+    def watch(self, token, report):
+        with mock.patch("attendance.views.face_client.turn", return_value=report):
+            return post_json(self.client, "/api/turn", {"token": token, "frames": FRAMES})
+
+    def test_a_refused_turn_hands_back_the_ask_and_writes_nothing(self):
+        data = self.ask()
+        watched = self.watch(data["token"], {"turn": False, "reason": "not_turned", "seen": 16})
+        self.assertEqual(watched.status_code, 200)
+        self.assertEqual(watched.json()["direction"], data["direction"])
+        self.assertNotIn("token", watched.json())
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
-    def test_watching_a_blink_writes_nothing_and_then_the_record_lands(self):
-        token = self.miss_a_blink()["token"]
-        with mock.patch("attendance.views.face_client.liveness", return_value={"blink": True, "seen": 14}):
-            watched = post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES})
-        self.assertEqual(watched.status_code, 200)
-        self.assertTrue(watched.json()["blink"])
+    def test_a_watched_burst_writes_nothing_and_then_the_record_lands(self):
+        data = self.ask()
+        watched = self.watch(data["token"], {"turn": True, "seen": 14})
+        self.assertTrue(watched.json()["turn"])
         self.assertEqual(AttendanceRecord.objects.count(), 0)
-        recorded = post_json(self.client, "/api/record", {"token": token})
+        recorded = post_json(self.client, "/api/record", {"token": watched.json()["token"]})
         self.assertEqual(recorded.status_code, 200)
         self.assertEqual(recorded.json()["kind"], "check_in")
         self.assertEqual(AttendanceRecord.objects.count(), 1)
 
-    def test_a_watched_window_without_a_blink_says_so(self):
-        token = self.miss_a_blink()["token"]
-        with mock.patch("attendance.views.face_client.liveness", return_value={"blink": False, "seen": 14}):
-            watched = post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES})
-        self.assertEqual(watched.status_code, 200)
-        self.assertEqual(watched.json()["reason"], "no_blink")
-        self.assertIn("No blink seen", watched.json()["message"])
-        self.assertEqual(AttendanceRecord.objects.count(), 0)
-
-    def test_the_burst_spacing_reaches_the_face_service(self):
-        token = self.miss_a_blink()["token"]
-        with mock.patch("attendance.views.face_client.liveness", return_value={"blink": True}) as live:
-            post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES, "gap_ms": 75})
-        self.assertEqual(live.call_args[0][1], 75)
-
-    def test_a_missed_blink_reports_what_the_camera_measured(self):
-        token = self.miss_a_blink()["token"]
-        with mock.patch("attendance.views.face_client.liveness", return_value={
-                "blink": False, "seen": 14, "frames": 16, "best_rise": 0.012,
-                "needed": 0.03, "reason": "too_small"}):
-            watched = post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES})
-        data = watched.json()
-        self.assertEqual(data["measured"], "too_small")
-        self.assertEqual(data["best_rise"], 0.012)
-        self.assertIn("0.012", data["message"])
-        self.assertIn("0.030", data["message"])
-        self.assertIn("14/16", data["message"])
-
     def test_a_burst_with_no_face_says_the_camera_found_nobody(self):
-        token = self.miss_a_blink()["token"]
-        with mock.patch("attendance.views.face_client.liveness", return_value={
-                "blink": False, "seen": 0, "frames": 16, "reason": "no_face"}):
-            watched = post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES})
-        self.assertIn("found a face in 0 of 16", watched.json()["message"])
+        data = self.ask()
+        watched = self.watch(data["token"], {
+            "turn": False, "seen": 0, "frames": 16, "reason": "no_face"})
+        self.assertIn("found a face in 0 of 16", watched.json()["note"])
+
+    def test_a_turn_the_other_way_says_so(self):
+        data = self.ask()
+        watched = self.watch(data["token"], {
+            "turn": False, "seen": 16, "frames": 16, "reason": "wrong_way",
+            "best_turn": 0.1, "other_way": 0.8, "needed": 0.5})
+        self.assertEqual(watched.json()["reason"], "wrong_way")
+        self.assertIn("the other way", watched.json()["note"])
 
     def test_a_token_this_server_did_not_mint_is_refused(self):
-        self.assertEqual(post_json(self.client, "/api/liveness", {"token": "nope", "frames": FRAMES}).status_code, 400)
+        self.assertEqual(post_json(self.client, "/api/turn", {"token": "nope", "frames": FRAMES}).status_code, 400)
         self.assertEqual(post_json(self.client, "/api/record", {"token": "nope"}).status_code, 400)
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
@@ -1668,42 +1717,51 @@ class BlinkWatchTests(TestCase):
         self.assertEqual(post_json(self.client, "/api/record", {"token": other}).status_code, 400)
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
-    def test_a_disabled_employee_cannot_be_recorded_from_a_token(self):
-        token = self.miss_a_blink()["token"]
+    def test_a_disabled_employee_cannot_be_recorded_from_a_pass(self):
+        data = self.ask()
+        passed = self.watch(data["token"], {"turn": True}).json()["token"]
         self.employee.active = False
         self.employee.save(update_fields=["active"])
-        recorded = post_json(self.client, "/api/record", {"token": token})
+        recorded = post_json(self.client, "/api/record", {"token": passed})
         self.assertEqual(recorded.json()["reason"], "inactive")
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
 
-class LivenessPlumbingTests(SimpleTestCase):
-    """The threshold is a setting, not a constant buried in the face-service."""
+class TurnPlumbingTests(SimpleTestCase):
+    """The turn threshold is a setting, not a constant buried in the face-service."""
 
     def setUp(self):
         self.app = pathlib.Path(settings.BASE_DIR).parent
 
-    def test_the_delta_is_passed_to_the_face_service(self):
+    def test_the_threshold_is_passed_to_the_face_service(self):
         compose = (self.app / "docker-compose.yml").read_text()
-        self.assertIn("LIVENESS_DELTA", compose)
-        self.assertIn("LIVENESS_DELTA: ${LIVENESS_DELTA:-0.03}", compose)
+        self.assertIn("TURN_THRESHOLD: ${TURN_THRESHOLD:-0.5}", compose)
+        self.assertNotIn("LIVENESS_DELTA", compose)
 
-    def test_the_delta_is_documented_for_whoever_has_to_tune_it(self):
+    def test_the_threshold_is_documented_for_whoever_has_to_tune_it(self):
         example = (self.app / ".env.example").read_text()
-        self.assertIn("LIVENESS_DELTA=0.03", example)
-        self.assertIn("forgiving", example)
+        self.assertIn("TURN_THRESHOLD=0.5", example)
         self.assertIn("too strict", example)
         self.assertIn("too loose", example)
+        self.assertNotIn("LIVENESS_DELTA", example)
 
     def test_the_face_service_reads_it_from_the_environment(self):
         source = (self.app / "face-service" / "liveness.py").read_text()
-        self.assertIn('os.environ.get("LIVENESS_DELTA", "0.03")', source)
+        self.assertIn('os.environ.get("TURN_THRESHOLD", "0.5")', source)
 
-    def test_the_page_bursts_fast_enough_to_land_on_a_blink(self):
+    def test_the_page_sends_the_spacing_it_measured(self):
         source = (self.app / "web" / "attendance" / "static" / "js" / "scanner.js").read_text()
         self.assertIn("const BURST_GAP_MS = 75;", source)
         self.assertIn("const BURST_FRAMES = 16;", source)
         self.assertIn("gap_ms: burst.gapMs", source)
+
+    def test_no_page_still_watches_for_a_blink(self):
+        static = self.app / "web" / "attendance" / "static" / "js"
+        for name in ("scanner.js", "kiosk.js", "me.js"):
+            source = (static / name).read_text().lower()
+            self.assertNotIn("blink", source, name)
+        kiosk = (self.app / "web" / "attendance" / "templates" / "attendance" / "kiosk.html").read_text()
+        self.assertNotIn("blink", kiosk.lower())
 
 
 class MeScheduleLiveTests(TestCase):

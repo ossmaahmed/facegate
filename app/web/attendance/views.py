@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 import logging
+import secrets
 
 from django.conf import settings
 from django.core import signing
@@ -294,6 +295,14 @@ def me_page(request):
 
 
 LIVENESS_TOKEN_SALT = "facegate-liveness"
+TURN_PASS_SALT = "facegate-turn-pass"
+# Long enough to walk from the camera to the record call, short enough that a pass cannot
+# be replayed later.
+TURN_PASS_MAX_AGE = 30
+TURN_WORDS = {
+    "left": "Turn your head to your left.",
+    "right": "Turn your head to your right.",
+}
 # Long enough for a slow blink and a second try, short enough that a face seen a minute
 # ago is not a licence to record a scan now.
 LIVENESS_TOKEN_MAX_AGE = 120
@@ -309,24 +318,28 @@ def _gap_ms(data):
     return value if 10 <= value <= 2000 else None
 
 
-def _liveness_note(live):
+def _turn_note(report):
     """What the detector measured, in one plain line, for the person and the log.
 
-    best_rise against needed separates "the eyes barely moved" (a threshold that is too
-    high for this camera, or a room that is too dark) from "no face was found" (the
-    person was out of frame, or the eye landmarks failed in that light).
+    best_turn against needed separates "the head barely moved" (a threshold that is too
+    high, or a face the detector lost) from "the head turned the other way" (which would
+    mean the direction is wired backwards) and from "no face at all".
     """
-    live = live or {}
-    reason = live.get("reason") or ""
-    seen = live.get("seen")
-    frames = live.get("frames")
-    best = live.get("best_rise")
-    needed = live.get("needed")
+    report = report or {}
+    reason = report.get("reason") or ""
+    seen = report.get("seen")
+    frames = report.get("frames")
+    best = report.get("best_turn")
+    needed = report.get("needed")
     if reason == "no_face" and seen is not None:
         return f"The camera found a face in {seen} of {frames if frames is not None else '?'} frames."
+    if reason == "not_facing":
+        return "The head was already turned when the camera looked."
+    if reason == "wrong_way":
+        return "The head turned the other way."
     if isinstance(best, (int, float)) and isinstance(needed, (int, float)):
         where = f", {seen}/{frames} frames with a face" if seen is not None else ""
-        return f"Eye change measured {best:.3f}, needs {needed:.3f}{where}."
+        return f"Head turn measured {best:.2f}, needs {needed:.2f}{where}."
     return ""
 
 
@@ -342,17 +355,42 @@ def _score_of(result):
         return 0.0
 
 
-def _live_token(employee_id, score):
-    """A short-lived proof that this server matched that face a moment ago."""
-    return signing.dumps({"employee_id": employee_id, "score": score}, salt=LIVENESS_TOKEN_SALT)
+def _live_token(employee_id, score, direction):
+    """A short-lived proof that this server matched that face and asked for that turn."""
+    return signing.dumps(
+        {"employee_id": employee_id, "score": score, "direction": direction},
+        salt=LIVENESS_TOKEN_SALT,
+    )
 
 
 def _read_live_token(token):
-    """(employee_id, score) from a token we minted, or (None, 0.0) when it is not ours."""
+    """(employee_id, score, direction) from a token we minted, or Nones when it is not ours."""
+    if not isinstance(token, str) or not token:
+        return None, 0.0, None
+    try:
+        data = signing.loads(token, salt=LIVENESS_TOKEN_SALT, max_age=LIVENESS_TOKEN_MAX_AGE)
+    except signing.BadSignature:
+        return None, 0.0, None
+    try:
+        direction = str(data["direction"])
+        if direction not in TURN_WORDS:
+            raise ValueError("unknown direction")
+        return int(data["employee_id"]), float(data.get("score") or 0.0), direction
+    except (KeyError, TypeError, ValueError):
+        return None, 0.0, None
+
+
+def _pass_token(employee_id, score):
+    """The only thing /api/record accepts: proof that a burst passed the turn check."""
+    return signing.dumps({"employee_id": employee_id, "score": score}, salt=TURN_PASS_SALT)
+
+
+def _read_pass_token(token):
+    """(employee_id, score) from a turn pass, or (None, 0.0)."""
     if not isinstance(token, str) or not token:
         return None, 0.0
     try:
-        data = signing.loads(token, salt=LIVENESS_TOKEN_SALT, max_age=LIVENESS_TOKEN_MAX_AGE)
+        data = signing.loads(token, salt=TURN_PASS_SALT, max_age=TURN_PASS_MAX_AGE)
     except signing.BadSignature:
         return None, 0.0
     try:
@@ -415,6 +453,16 @@ def _record_response(request, employee_id, score):
                 f"Your shift starts at {_clock(payload.get('shift_start'))}. "
                 f"Check-in opens at {_clock(earliest)}, {settings.CHECKIN_EARLY_MINUTES} minutes before."
             ),
+        })
+    if record is None and status == "rest_day":
+        audit("verify_rest_day", request, detail=str(employee_id))
+        return JsonResponse({
+            "match": True,
+            "refused": True,
+            "reason": "rest_day",
+            "employee_id": employee_id,
+            "name": name,
+            "message": "Today is a rest day, so nothing was recorded.",
         })
     if record is None:
         audit("verify_inactive", request, detail=str(employee_id))
@@ -486,35 +534,20 @@ def api_verify(request):
         return JsonResponse({"match": False, "reason": "face_service_down"}, status=502)
 
     if result.get("match"):
-        # A printed photo or a phone screen does not blink, so a face only counts once the
-        # burst shows one. Checked after the match so a stranger is not asked to blink.
-        try:
-            live = face_client.liveness(frames, _gap_ms(data))
-        except face_client.FaceServiceError as exc:
-            log.warning("face-service error on liveness: %s", exc)
-            audit("liveness_error", request, detail=exc)
-            return JsonResponse({"match": False, "reason": "face_service_down"}, status=502)
-        if not live.get("blink"):
-            # The face is known, only the blink is missing. The token lets the browser
-            # watch a fresh burst for one without matching the face again, and /api/record
-            # will not write anything without it.
-            note = _liveness_note(live)
-            audit("verify_no_blink", request, detail=f"{result.get('employee_id')} {note}".strip())
-            return JsonResponse({
-                "match": False,
-                "reason": "no_blink",
-                "name": result.get("name"),
-                "token": _live_token(result.get("employee_id"), _score_of(result)),
-                "message": "Blink once and look at the camera.",
-                "measured": live.get("reason"),
-                "best_rise": live.get("best_rise"),
-                "needed": live.get("needed"),
-                "seen": live.get("seen"),
-                "frames": live.get("frames"),
-                "note": note,
-            })
-        return _record_response(request, result["employee_id"], _score_of(result))
-
+        # The face is known. A printed photo and a phone screen show a still face, so the
+        # scan only counts once a burst shows the head turning the way this page asked.
+        # The direction is drawn here, at random, and travels inside the token so the
+        # browser cannot pick the one it happens to have on video.
+        direction = secrets.choice(("left", "right"))
+        audit("verify_turn_asked", request, detail=f"{result.get('employee_id')} {direction}")
+        return JsonResponse({
+            "match": False,
+            "reason": "turn_needed",
+            "name": result.get("name"),
+            "token": _live_token(result.get("employee_id"), _score_of(result), direction),
+            "direction": direction,
+            "message": TURN_WORDS[direction],
+        })
 
     # no_face, no_employees (nobody enrolled yet) or a below-threshold score.
     reason = result.get("reason") or "no_match"
@@ -523,60 +556,72 @@ def api_verify(request):
 
 
 @require_POST
-def api_liveness(request):
-    """Watch one burst for a blink, for a face that already matched.
+def api_turn(request):
+    """Judge one burst for the head turn the page asked for.
 
-    The token comes from /api/verify when it saw the face but not a blink. Nothing is
-    written here: a blink only earns the right to call /api/record.
+    Nothing is written here: a turn only earns the right to call /api/record, and the
+    token it returns is the only thing /api/record accepts.
     """
     data = _json_body(request)
-    employee_id, score = _read_live_token((data or {}).get("token"))
+    employee_id, score, direction = _read_live_token((data or {}).get("token"))
     if employee_id is None:
         return JsonResponse({
-            "blink": False,
+            "turn": False,
             "reason": "expired",
-            "message": "That check took too long. Look at the camera and try again.",
+            "message": "That check took too long. Try again.",
         }, status=400)
     frames = _burst_frames(data)
     if frames is None:
-        return JsonResponse({"blink": False, "reason": "bad_image"}, status=400)
+        return JsonResponse({"turn": False, "reason": "bad_image"}, status=400)
     try:
-        live = face_client.liveness(frames, _gap_ms(data))
+        report = face_client.turn(frames, direction, _gap_ms(data))
     except face_client.FaceServiceError as exc:
-        log.warning("face-service error on liveness: %s", exc)
-        audit("liveness_error", request, detail=exc)
-        return JsonResponse({"blink": False, "reason": "face_service_down"}, status=502)
-    if not live.get("blink"):
-        note = _liveness_note(live)
-        audit("liveness_no_blink", request, detail=f"{employee_id} {note}".strip())
+        log.warning("face-service error on turn: %s", exc)
+        audit("turn_error", request, detail=exc)
+        return JsonResponse({"turn": False, "reason": "face_service_down"}, status=502)
+    note = _turn_note(report)
+    if not report.get("turn"):
+        audit("turn_refused", request,
+              detail=f"{employee_id} {report.get('reason')} {note}".strip())
         return JsonResponse({
-            "blink": False,
-            "reason": "no_blink",
-            "seen": live.get("seen"),
-            "measured": live.get("reason"),
-            "best_rise": live.get("best_rise"),
-            "needed": live.get("needed"),
-            "frames": live.get("frames"),
-            "distinct": live.get("distinct"),
-            "frame_ms": live.get("frame_ms"),
-            "max_closed_frames": live.get("max_closed_frames"),
+            "turn": False,
+            "reason": report.get("reason") or "not_turned",
+            "direction": direction,
+            "seen": report.get("seen"),
+            "best_turn": report.get("best_turn"),
+            "needed": report.get("needed"),
+            "other_way": report.get("other_way"),
+            "frames": report.get("frames"),
+            "distinct": report.get("distinct"),
+            "frame_ms": report.get("frame_ms"),
             "note": note,
-            "message": "No blink seen. " + note if note else "No blink seen. Look at the camera and blink once.",
+            "message": (note or TURN_WORDS[direction]),
         })
-    audit("liveness_blink", request, detail=str(employee_id))
-    return JsonResponse({"blink": True, "seen": live.get("seen")})
+    audit("turn_ok", request, detail=f"{employee_id} {direction}")
+    return JsonResponse({
+        "turn": True,
+        "direction": direction,
+        "seen": report.get("seen"),
+        "best_turn": report.get("best_turn"),
+        "needed": report.get("needed"),
+        "token": _pass_token(employee_id, score),
+    })
 
 
 @require_POST
 def api_record(request):
-    """Record the scan once the burst showed a blink."""
+    """Record the scan once a burst passed the head-turn check.
+
+    The token here is the pass /api/turn hands out, not the challenge /api/verify does:
+    the challenge alone proves the face matched, not that anybody turned.
+    """
     data = _json_body(request)
-    employee_id, score = _read_live_token((data or {}).get("token"))
+    employee_id, score = _read_pass_token((data or {}).get("token"))
     if employee_id is None:
         return JsonResponse({
             "match": False,
             "reason": "expired",
-            "message": "That check took too long. Look at the camera and try again.",
+            "message": "That check took too long. Try again.",
         }, status=400)
     return _record_response(request, employee_id, score)
 

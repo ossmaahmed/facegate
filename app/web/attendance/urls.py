@@ -32,7 +32,7 @@ urlpatterns = [
     path("me/", views.me_page),
     path("api/me/today", views.api_me_today),
     path("api/verify", views.api_verify),
-    path("api/liveness", views.api_liveness),
+    path("api/turn", views.api_turn),
     path("api/record", views.api_record),
     path("api/enroll", views.api_enroll),
     path("api/schedule", views.api_schedule),
