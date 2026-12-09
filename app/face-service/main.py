@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 import db
 from backend import load_backend
-from liveness import analyse
+from liveness import DEFAULT_FRAME_MS, analyse
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("face-service")
@@ -56,6 +56,9 @@ class VerifyIn(BaseModel):
 
 class LivenessIn(BaseModel):
     frames: list[str]
+    # How far apart the burst's frames really were, in milliseconds. The page measures
+    # it, encode time included, so "eyes held shut" can stay a time budget.
+    gap_ms: int | None = None
 
 
 def _decode(image_b64: str) -> bytes:
@@ -156,15 +159,16 @@ def liveness(body: LivenessIn):
             ratios.append(state["backend"].eye_ratio(_decode(frame)))
         except HTTPException:
             ratios.append(None)
-    report = analyse(ratios)
+    report = analyse(ratios, frame_ms=body.gap_ms or DEFAULT_FRAME_MS)
     # A miss is logged loudly and with the numbers: best_rise against needed is what
     # tells a threshold that is too high from a room that is too dark or a face the
     # landmarks never landed on (seen low).
     logger = log.info if report["blink"] else log.warning
     logger(
-        "liveness blink=%s reason=%s frames=%s seen=%s best_rise=%s needed=%s "
-        "open_ratio=%s jitter=%s",
+        "liveness blink=%s reason=%s frames=%s seen=%s distinct=%s gap_ms=%s "
+        "max_closed=%s best_rise=%s needed=%s open_ratio=%s jitter=%s",
         report["blink"], report["reason"], report["frames"], report["seen"],
+        report["distinct"], report["frame_ms"], report["max_closed_frames"],
         report["best_rise"], report["needed"], report["open_ratio"], report["jitter"],
     )
     return {

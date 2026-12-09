@@ -22,7 +22,11 @@ import os
 DELTA = float(os.environ.get("LIVENESS_DELTA", "0.03"))
 
 # A blink is 100-400 ms. A dip longer than this is somebody holding their eyes shut.
-MAX_CLOSED_FRAMES = 3
+# It is a time budget, not a frame count: how many frames that is depends on how fast the
+# browser sampled the burst, and a faster burst must not make the rule stricter.
+MAX_CLOSED_MS = int(os.environ.get("LIVENESS_MAX_CLOSED_MS", "500"))
+# What a burst looked like before the client started telling us its spacing.
+DEFAULT_FRAME_MS = 220
 # Frames used on each side to work out what "open eyes" means for that moment.
 BASELINE_FRAMES = 4
 # How far a rise has to clear the frame-to-frame jitter to be believed.
@@ -46,7 +50,19 @@ def _median(values):
     return (ordered[middle - 1] + ordered[middle]) / 2.0
 
 
-def _dips(values, delta):
+def max_closed_frames(frame_ms):
+    """How many frames of this burst fit in the "eyes held shut" budget.
+
+    Rounded up on purpose: the rule must never become stricter just because the burst
+    got faster. At the old 220 ms spacing this is three frames, exactly as before.
+    """
+    spacing = float(frame_ms or DEFAULT_FRAME_MS)
+    if spacing <= 0:
+        spacing = DEFAULT_FRAME_MS
+    return max(1, int(-(-MAX_CLOSED_MS // spacing)))
+
+
+def _dips(values, delta, closed_frames=3):
     """Runs of one to MAX_CLOSED_FRAMES raised frames, tolerating one empty frame.
 
     Empty frames (no face found in that one) are treated as unknown rather than as
@@ -64,7 +80,7 @@ def _dips(values, delta):
             start = index
             end = index
             gap = 0
-            while end + 1 < len(values) and (end - start + 1) < MAX_CLOSED_FRAMES + 1:
+            while end + 1 < len(values) and (end - start + 1) < closed_frames + 1:
                 nxt = values[end + 1]
                 if nxt is None and gap == 0:
                     gap = 1
@@ -92,7 +108,21 @@ def _neighbours(values, index, step, count):
     return found
 
 
-def analyse(ratios, delta=DELTA):
+def _distinct(values):
+    """How many frames differ from the one before them: a frozen burst shows as 1."""
+    known = [value for value in values if value is not None]
+    if not known:
+        return 0
+    count = 1
+    previous = known[0]
+    for value in known[1:]:
+        if abs(value - previous) > 1e-5:
+            count += 1
+        previous = value
+    return count
+
+
+def analyse(ratios, delta=DELTA, frame_ms=DEFAULT_FRAME_MS):
     """What the burst actually showed, whether it was a blink or not.
 
     The numbers are the point: on a missed blink the caller needs to tell "the eyes
@@ -103,10 +133,14 @@ def analyse(ratios, delta=DELTA):
     """
     values = [None if r is None else float(r) for r in ratios]
     known = [value for value in values if value is not None]
+    closed_frames = max_closed_frames(frame_ms)
     report = {
         "blink": False,
         "frames": len(values),
         "seen": len(known),
+        "distinct": _distinct(values),
+        "frame_ms": int(frame_ms or DEFAULT_FRAME_MS),
+        "max_closed_frames": closed_frames,
         "best_rise": 0.0,
         "needed": round(float(delta), 4),
         "open_ratio": round(_median(known), 4) if known else None,
@@ -118,7 +152,7 @@ def analyse(ratios, delta=DELTA):
     best = 0.0
     best_needed = float(delta)
     found_dip = False
-    for start, end in _dips(values, delta):
+    for start, end in _dips(values, delta, closed_frames):
         before = _neighbours(values, start, -1, BASELINE_FRAMES)
         after = _neighbours(values, end, 1, BASELINE_FRAMES)
         if not before or not after:
@@ -139,7 +173,7 @@ def analyse(ratios, delta=DELTA):
                 "reason": "blink",
                 "best_rise": round(rise, 4),
                 "needed": round(needed, 4),
-                "jitter": round(jitter, 4),
+                "jitter": round(jitter, 5),
             })
             return report
     if not found_dip:
@@ -160,7 +194,7 @@ def analyse(ratios, delta=DELTA):
     return report
 
 
-def detect_blink(ratios, delta=DELTA):
+def detect_blink(ratios, delta=DELTA, frame_ms=DEFAULT_FRAME_MS):
     """True when the sequence shows a short dip in eye openness that comes back.
 
     Each candidate dip is judged against the open-eye frames immediately around it, so a
@@ -168,4 +202,4 @@ def detect_blink(ratios, delta=DELTA):
     A dip that runs into the end of the burst is not a blink: the eyes have to open
     again inside the window, which is what a photo or a still screen never does.
     """
-    return analyse(ratios, delta)["blink"]
+    return analyse(ratios, delta, frame_ms)["blink"]

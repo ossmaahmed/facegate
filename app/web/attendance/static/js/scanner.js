@@ -14,8 +14,12 @@ window.FaceGateScanner = (function () {
   // to see a blink, which is what separates a person from a photo of one.
   // About three seconds of frames: a blink is easy to miss in one and a half, and the
   // face-service needs to see the eyes open again on both sides of it.
-  const BURST_FRAMES = 14;
-  const BURST_GAP_MS = 220;
+  const BURST_FRAMES = 16;
+  // About 1.2 seconds of frames. A blink is closed for 100-150 ms, so the old 220 ms
+  // spacing landed inside the closure about half the time and caught it half-shut when
+  // it did. At this spacing a normal blink is two or three frames, which is what the
+  // detector is built to see.
+  const BURST_GAP_MS = 75;
 
   function mount(options) {
     const video = options.video;
@@ -77,21 +81,34 @@ window.FaceGateScanner = (function () {
 
     function pause(value) { paused = !!value; }
 
+    function medianGap(stamps) {
+      const gaps = [];
+      for (let index = 1; index < stamps.length; index += 1) gaps.push(stamps[index] - stamps[index - 1]);
+      if (!gaps.length) return BURST_GAP_MS;
+      gaps.sort((a, b) => a - b);
+      return Math.max(1, Math.round(gaps[Math.floor(gaps.length / 2)]));
+    }
+
     async function captureBurst() {
       const frames = [];
+      const stamps = [];
       for (let index = 0; index < BURST_FRAMES; index += 1) {
+        stamps.push(performance.now());
         frames.push(captureFrame(video, 640, 0.7));
         if (index < BURST_FRAMES - 1) await sleep(BURST_GAP_MS);
       }
-      return frames;
+      // The spacing actually achieved, encoding included: the face-service turns its
+      // millisecond budget for "eyes held shut" into a frame count with it, so a slow
+      // phone does not get judged by the spacing we asked for.
+      return { frames: frames, gapMs: medianGap(stamps) };
     }
 
     async function scan() {
       if (busy || paused || !running) return null;
       busy = true;
       try {
-        const frames = await captureBurst();
-        const response = await postJSON('/api/verify', { frames: frames });
+        const burst = await captureBurst();
+        const response = await postJSON('/api/verify', { frames: burst.frames, gap_ms: burst.gapMs });
         const data = response.data || {};
         // An empty frame is not activity: the idle timer only resets when the camera
         // actually saw something it could judge.
@@ -126,10 +143,10 @@ window.FaceGateScanner = (function () {
         for (let attempt = 1; attempt <= tries; attempt += 1) {
           if (!running) return null;
           if (step.onTrying) step.onTrying(attempt);
-          const frames = await captureBurst();
+          const burst = await captureBurst();
           let response;
           try {
-            response = await postJSON('/api/liveness', { token: token, frames: frames });
+            response = await postJSON('/api/liveness', { token: token, frames: burst.frames, gap_ms: burst.gapMs });
           } catch (err) {
             if (step.onError) step.onError(err);
             return null;

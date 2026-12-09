@@ -26,9 +26,16 @@ def verify(image_b64):
     return _post("/verify", {"image_b64": image_b64})
 
 
-def liveness(frames):
-    """Ask the face-service whether the burst of frames shows a blink."""
-    return _post("/liveness", {"frames": list(frames)})
+def liveness(frames, gap_ms=None):
+    """Ask the face-service whether the burst of frames shows a blink.
+
+    gap_ms is how far apart the frames really were: the service needs it to keep its
+    "eyes held shut" limit in milliseconds when the burst gets faster.
+    """
+    payload = {"frames": list(frames)}
+    if gap_ms:
+        payload["gap_ms"] = int(gap_ms)
+    return _post("/liveness", payload)
 
 
 def enroll(employee_id, name, image_b64):

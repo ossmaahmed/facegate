@@ -1497,6 +1497,12 @@ class BlinkWatchTests(TestCase):
         self.assertIn("No blink seen", watched.json()["message"])
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
+    def test_the_burst_spacing_reaches_the_face_service(self):
+        token = self.miss_a_blink()["token"]
+        with mock.patch("attendance.views.face_client.liveness", return_value={"blink": True}) as live:
+            post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES, "gap_ms": 75})
+        self.assertEqual(live.call_args[0][1], 75)
+
     def test_a_missed_blink_reports_what_the_camera_measured(self):
         token = self.miss_a_blink()["token"]
         with mock.patch("attendance.views.face_client.liveness", return_value={
@@ -1559,6 +1565,12 @@ class LivenessPlumbingTests(SimpleTestCase):
     def test_the_face_service_reads_it_from_the_environment(self):
         source = (self.app / "face-service" / "liveness.py").read_text()
         self.assertIn('os.environ.get("LIVENESS_DELTA", "0.03")', source)
+
+    def test_the_page_bursts_fast_enough_to_land_on_a_blink(self):
+        source = (self.app / "web" / "attendance" / "static" / "js" / "scanner.js").read_text()
+        self.assertIn("const BURST_GAP_MS = 75;", source)
+        self.assertIn("const BURST_FRAMES = 16;", source)
+        self.assertIn("gap_ms: burst.gapMs", source)
 
 
 class MeScheduleLiveTests(TestCase):

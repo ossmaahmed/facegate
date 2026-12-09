@@ -283,6 +283,16 @@ LIVENESS_TOKEN_SALT = "facegate-liveness"
 LIVENESS_TOKEN_MAX_AGE = 120
 
 
+def _gap_ms(data):
+    """The burst spacing the page measured, or None when it did not say."""
+    value = (data or {}).get("gap_ms")
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        return None
+    return value if 10 <= value <= 2000 else None
+
+
 def _liveness_note(live):
     """What the detector measured, in one plain line, for the person and the log.
 
@@ -463,7 +473,7 @@ def api_verify(request):
         # A printed photo or a phone screen does not blink, so a face only counts once the
         # burst shows one. Checked after the match so a stranger is not asked to blink.
         try:
-            live = face_client.liveness(frames)
+            live = face_client.liveness(frames, _gap_ms(data))
         except face_client.FaceServiceError as exc:
             log.warning("face-service error on liveness: %s", exc)
             audit("liveness_error", request, detail=exc)
@@ -515,7 +525,7 @@ def api_liveness(request):
     if frames is None:
         return JsonResponse({"blink": False, "reason": "bad_image"}, status=400)
     try:
-        live = face_client.liveness(frames)
+        live = face_client.liveness(frames, _gap_ms(data))
     except face_client.FaceServiceError as exc:
         log.warning("face-service error on liveness: %s", exc)
         audit("liveness_error", request, detail=exc)
@@ -531,6 +541,9 @@ def api_liveness(request):
             "best_rise": live.get("best_rise"),
             "needed": live.get("needed"),
             "frames": live.get("frames"),
+            "distinct": live.get("distinct"),
+            "frame_ms": live.get("frame_ms"),
+            "max_closed_frames": live.get("max_closed_frames"),
             "note": note,
             "message": "No blink seen. " + note if note else "No blink seen. Look at the camera and blink once.",
         })

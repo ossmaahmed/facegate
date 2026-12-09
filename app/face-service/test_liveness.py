@@ -118,6 +118,51 @@ class AnalyseTests(unittest.TestCase):
         self.assertIsNone(report["open_ratio"])
 
 
+class BurstTimingTests(unittest.TestCase):
+    """A faster burst must not be judged more strictly than a slow one.
+
+    The numbers are the ones the real camera reports: open eyes around 0.64, a blink
+    lifting the ratio by about 0.04.
+    """
+
+    OPEN_EYES = 0.64
+    CLOSED = 0.68
+
+    def burst(self, closed_frames, before=5, after=5):
+        return [self.OPEN_EYES] * before + [self.CLOSED] * closed_frames + [self.OPEN_EYES] * after
+
+    def test_the_shut_eye_limit_is_time_not_a_frame_count(self):
+        self.assertEqual(liveness.max_closed_frames(220), 3)
+        self.assertGreaterEqual(liveness.max_closed_frames(75), 6)
+
+    def test_a_half_second_blink_passes_at_the_fast_spacing(self):
+        """Six frames at 75 ms is 450 ms of closure: a normal blink, not held eyes."""
+        self.assertTrue(liveness.detect_blink(self.burst(6), frame_ms=75))
+        self.assertTrue(liveness.detect_blink(self.burst(6), frame_ms=100))
+
+    def test_eyes_still_shut_when_the_burst_ends_are_refused(self):
+        self.assertFalse(liveness.detect_blink([self.OPEN_EYES] * 8 + [self.CLOSED] * 8, frame_ms=75))
+
+    def test_the_report_carries_the_spacing_and_the_frame_budget(self):
+        report = liveness.analyse(self.burst(2, before=6, after=8), frame_ms=75)
+        self.assertTrue(report["blink"])
+        self.assertEqual(report["frame_ms"], 75)
+        self.assertEqual(report["max_closed_frames"], liveness.max_closed_frames(75))
+
+    def test_a_frozen_burst_shows_up_as_one_distinct_frame(self):
+        self.assertEqual(liveness.analyse([self.OPEN_EYES] * 16)["distinct"], 1)
+        moving = [value + (0.002 if index % 2 else 0.0) for index, value in enumerate([self.OPEN_EYES] * 16)]
+        self.assertGreater(liveness.analyse(moving)["distinct"], 1)
+
+    def test_jitter_keeps_five_decimals(self):
+        """A still face jitters by a few hundred-thousandths; four decimals hid it."""
+        quiet = [0.64000, 0.64003, 0.63998, 0.64001, 0.64002, 0.63999]
+        report = liveness.analyse(quiet + [self.CLOSED] * 2 + quiet, frame_ms=75)
+        self.assertTrue(report["blink"])
+        self.assertGreater(report["jitter"], 0)
+        self.assertLess(report["jitter"], 0.00005)
+
+
 class EnvironmentTests(unittest.TestCase):
     def test_the_delta_comes_from_the_environment(self):
         os.environ["LIVENESS_DELTA"] = "0.11"
