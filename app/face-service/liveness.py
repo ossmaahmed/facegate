@@ -92,17 +92,32 @@ def _neighbours(values, index, step, count):
     return found
 
 
-def detect_blink(ratios, delta=DELTA):
-    """True when the sequence shows a short dip in eye openness that comes back.
+def analyse(ratios, delta=DELTA):
+    """What the burst actually showed, whether it was a blink or not.
 
-    Each candidate dip is judged against the open-eye frames immediately around it, so a
-    slow drift in the light, or the person leaning closer, does not hide or fake a blink.
-    A dip that runs into the end of the burst is not a blink: the eyes have to open
-    again inside the window, which is what a photo or a still screen never does.
+    The numbers are the point: on a missed blink the caller needs to tell "the eyes
+    barely moved" (a threshold or a dark room) from "no face was found at all" (the
+    person was out of frame, or the landmarks failed on that lighting). best_rise is the
+    largest eye/skin rise measured, needed is what that rise had to clear, and seen says
+    how many of the frames had a face in them at all.
     """
     values = [None if r is None else float(r) for r in ratios]
-    if sum(1 for value in values if value is not None) < 4:
-        return False
+    known = [value for value in values if value is not None]
+    report = {
+        "blink": False,
+        "frames": len(values),
+        "seen": len(known),
+        "best_rise": 0.0,
+        "needed": round(float(delta), 4),
+        "open_ratio": round(_median(known), 4) if known else None,
+        "jitter": 0.0,
+        "reason": "no_face",
+    }
+    if len(known) < 4:
+        return report
+    best = 0.0
+    best_needed = float(delta)
+    found_dip = False
     for start, end in _dips(values, delta):
         before = _neighbours(values, start, -1, BASELINE_FRAMES)
         after = _neighbours(values, end, 1, BASELINE_FRAMES)
@@ -113,6 +128,44 @@ def detect_blink(ratios, delta=DELTA):
         peak = max(value for value in values[start:end + 1] if value is not None)
         jitter = _median([abs(value - baseline) for value in open_frames])
         needed = max(delta, NOISE_FACTOR * jitter, NOISE_FLOOR)
-        if peak - baseline >= needed:
-            return True
-    return False
+        rise = peak - baseline
+        found_dip = True
+        if rise > best:
+            best = rise
+            best_needed = needed
+        if rise >= needed:
+            report.update({
+                "blink": True,
+                "reason": "blink",
+                "best_rise": round(rise, 4),
+                "needed": round(needed, 4),
+                "jitter": round(jitter, 4),
+            })
+            return report
+    if not found_dip:
+        # Nothing even looked like a dip, so report the biggest single step instead of a
+        # flat zero: it still separates a still face from a jittery one.
+        steps = [
+            values[index + 1] - values[index]
+            for index in range(len(values) - 1)
+            if values[index] is not None and values[index + 1] is not None
+        ]
+        best = max(steps) if steps else 0.0
+        best_needed = max(delta, NOISE_FLOOR)
+    report.update({
+        "best_rise": round(best, 4),
+        "needed": round(best_needed, 4),
+        "reason": "too_small" if found_dip else "no_dip",
+    })
+    return report
+
+
+def detect_blink(ratios, delta=DELTA):
+    """True when the sequence shows a short dip in eye openness that comes back.
+
+    Each candidate dip is judged against the open-eye frames immediately around it, so a
+    slow drift in the light, or the person leaning closer, does not hide or fake a blink.
+    A dip that runs into the end of the burst is not a blink: the eyes have to open
+    again inside the window, which is what a photo or a still screen never does.
+    """
+    return analyse(ratios, delta)["blink"]

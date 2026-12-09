@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 import db
 from backend import load_backend
-from liveness import detect_blink
+from liveness import analyse
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("face-service")
@@ -156,13 +156,19 @@ def liveness(body: LivenessIn):
             ratios.append(state["backend"].eye_ratio(_decode(frame)))
         except HTTPException:
             ratios.append(None)
-    seen = sum(1 for ratio in ratios if ratio is not None)
-    blink = detect_blink(ratios)
-    log.info("liveness blink=%s frames=%s seen=%s", blink, len(frames), seen)
+    report = analyse(ratios)
+    # A miss is logged loudly and with the numbers: best_rise against needed is what
+    # tells a threshold that is too high from a room that is too dark or a face the
+    # landmarks never landed on (seen low).
+    logger = log.info if report["blink"] else log.warning
+    logger(
+        "liveness blink=%s reason=%s frames=%s seen=%s best_rise=%s needed=%s "
+        "open_ratio=%s jitter=%s",
+        report["blink"], report["reason"], report["frames"], report["seen"],
+        report["best_rise"], report["needed"], report["open_ratio"], report["jitter"],
+    )
     return {
-        "blink": blink,
-        "frames": len(frames),
-        "seen": seen,
+        **report,
         "ratios": [None if ratio is None else round(ratio, 3) for ratio in ratios],
     }
 

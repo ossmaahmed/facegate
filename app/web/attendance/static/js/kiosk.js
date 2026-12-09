@@ -215,9 +215,11 @@
         scanner.setStatus("Didn't catch a blink", 'warn');
         hintEl.textContent = "Didn't catch a blink. Try again: look at the camera and blink once.";
       },
-      onGiveUp: () => {
+      onGiveUp: (last) => {
         scanner.setStatus('No blink seen', 'warn');
-        hintEl.textContent = 'No blink seen. Stand in the oval, then blink once when it says Blink to confirm.';
+        hintEl.textContent = (last && last.message)
+          ? last.message
+          : 'No blink seen. Stand in the oval, then blink once when it says Blink to confirm.';
       },
       onError: (err) => {
         const expired = err && err.reason === 'expired';

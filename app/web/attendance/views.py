@@ -283,6 +283,27 @@ LIVENESS_TOKEN_SALT = "facegate-liveness"
 LIVENESS_TOKEN_MAX_AGE = 120
 
 
+def _liveness_note(live):
+    """What the detector measured, in one plain line, for the person and the log.
+
+    best_rise against needed separates "the eyes barely moved" (a threshold that is too
+    high for this camera, or a room that is too dark) from "no face was found" (the
+    person was out of frame, or the eye landmarks failed in that light).
+    """
+    live = live or {}
+    reason = live.get("reason") or ""
+    seen = live.get("seen")
+    frames = live.get("frames")
+    best = live.get("best_rise")
+    needed = live.get("needed")
+    if reason == "no_face" and seen is not None:
+        return f"The camera found a face in {seen} of {frames if frames is not None else '?'} frames."
+    if isinstance(best, (int, float)) and isinstance(needed, (int, float)):
+        where = f", {seen}/{frames} frames with a face" if seen is not None else ""
+        return f"Eye change measured {best:.3f}, needs {needed:.3f}{where}."
+    return ""
+
+
 def _clock(value):
     """HH:MM for a time, or an empty string when there is none."""
     return value.strftime("%H:%M") if value else ""
@@ -451,13 +472,20 @@ def api_verify(request):
             # The face is known, only the blink is missing. The token lets the browser
             # watch a fresh burst for one without matching the face again, and /api/record
             # will not write anything without it.
-            audit("verify_no_blink", request, detail=str(result.get("employee_id")))
+            note = _liveness_note(live)
+            audit("verify_no_blink", request, detail=f"{result.get('employee_id')} {note}".strip())
             return JsonResponse({
                 "match": False,
                 "reason": "no_blink",
                 "name": result.get("name"),
                 "token": _live_token(result.get("employee_id"), _score_of(result)),
                 "message": "Blink once and look at the camera.",
+                "measured": live.get("reason"),
+                "best_rise": live.get("best_rise"),
+                "needed": live.get("needed"),
+                "seen": live.get("seen"),
+                "frames": live.get("frames"),
+                "note": note,
             })
         return _record_response(request, result["employee_id"], _score_of(result))
 
@@ -493,12 +521,18 @@ def api_liveness(request):
         audit("liveness_error", request, detail=exc)
         return JsonResponse({"blink": False, "reason": "face_service_down"}, status=502)
     if not live.get("blink"):
-        audit("liveness_no_blink", request, detail=str(employee_id))
+        note = _liveness_note(live)
+        audit("liveness_no_blink", request, detail=f"{employee_id} {note}".strip())
         return JsonResponse({
             "blink": False,
             "reason": "no_blink",
             "seen": live.get("seen"),
-            "message": "No blink seen. Look at the camera and blink once.",
+            "measured": live.get("reason"),
+            "best_rise": live.get("best_rise"),
+            "needed": live.get("needed"),
+            "frames": live.get("frames"),
+            "note": note,
+            "message": "No blink seen. " + note if note else "No blink seen. Look at the camera and blink once.",
         })
     audit("liveness_blink", request, detail=str(employee_id))
     return JsonResponse({"blink": True, "seen": live.get("seen")})

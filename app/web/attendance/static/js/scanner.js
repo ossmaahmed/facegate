@@ -119,6 +119,9 @@ window.FaceGateScanner = (function () {
     async function watchBlink(token, options) {
       const step = options || {};
       const tries = step.tries || 3;
+      // The last answer from the server, so giving up can say what the camera measured
+      // instead of only that nothing was seen.
+      let lastMiss = null;
       try {
         for (let attempt = 1; attempt <= tries; attempt += 1) {
           if (!running) return null;
@@ -148,12 +151,13 @@ window.FaceGateScanner = (function () {
             if (step.onError) step.onError(data);
             return null;
           }
+          lastMiss = data;
           if (step.onMiss) step.onMiss(attempt, tries);
           // Let the "did not catch one" line be read before the next try starts,
           // otherwise it is replaced in the same frame and nobody ever sees it.
           if (attempt < tries) await sleep(900);
         }
-        if (step.onGiveUp) step.onGiveUp();
+        if (step.onGiveUp) step.onGiveUp(lastMiss);
         return null;
       } finally {
         if (step.onDone) step.onDone();

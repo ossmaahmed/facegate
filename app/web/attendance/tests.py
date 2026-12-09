@@ -1497,6 +1497,26 @@ class BlinkWatchTests(TestCase):
         self.assertIn("No blink seen", watched.json()["message"])
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
+    def test_a_missed_blink_reports_what_the_camera_measured(self):
+        token = self.miss_a_blink()["token"]
+        with mock.patch("attendance.views.face_client.liveness", return_value={
+                "blink": False, "seen": 14, "frames": 16, "best_rise": 0.012,
+                "needed": 0.03, "reason": "too_small"}):
+            watched = post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES})
+        data = watched.json()
+        self.assertEqual(data["measured"], "too_small")
+        self.assertEqual(data["best_rise"], 0.012)
+        self.assertIn("0.012", data["message"])
+        self.assertIn("0.030", data["message"])
+        self.assertIn("14/16", data["message"])
+
+    def test_a_burst_with_no_face_says_the_camera_found_nobody(self):
+        token = self.miss_a_blink()["token"]
+        with mock.patch("attendance.views.face_client.liveness", return_value={
+                "blink": False, "seen": 0, "frames": 16, "reason": "no_face"}):
+            watched = post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES})
+        self.assertIn("found a face in 0 of 16", watched.json()["message"])
+
     def test_a_token_this_server_did_not_mint_is_refused(self):
         self.assertEqual(post_json(self.client, "/api/liveness", {"token": "nope", "frames": FRAMES}).status_code, 400)
         self.assertEqual(post_json(self.client, "/api/record", {"token": "nope"}).status_code, 400)

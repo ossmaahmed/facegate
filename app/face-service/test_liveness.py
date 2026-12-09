@@ -85,6 +85,39 @@ class DetectBlinkTests(unittest.TestCase):
         self.assertFalse(liveness.detect_blink(with_dip([0.955]), delta=0.06))
 
 
+class AnalyseTests(unittest.TestCase):
+    """A miss has to say what was measured, not only that nothing was seen."""
+
+    def test_a_blink_reports_the_rise_it_found(self):
+        report = liveness.analyse(with_dip([1.02]))
+        self.assertTrue(report["blink"])
+        self.assertEqual(report["reason"], "blink")
+        self.assertGreaterEqual(report["best_rise"], report["needed"])
+        self.assertEqual(report["frames"], len(OPEN))
+        self.assertEqual(report["seen"], len(OPEN))
+
+    def test_a_still_face_reports_no_dip(self):
+        flat = [0.93, 0.93, 0.94, 0.93, 0.93, 0.93, 0.94, 0.93, 0.93, 0.93, 0.94, 0.93]
+        report = liveness.analyse(flat)
+        self.assertFalse(report["blink"])
+        self.assertEqual(report["reason"], "no_dip")
+        self.assertLess(report["best_rise"], report["needed"])
+
+    def test_a_dip_that_is_too_small_reports_the_gap(self):
+        report = liveness.analyse(with_dip([0.95]))
+        self.assertFalse(report["blink"])
+        self.assertEqual(report["reason"], "too_small")
+        self.assertLess(report["best_rise"], report["needed"])
+        self.assertAlmostEqual(report["needed"], 0.03, places=2)
+
+    def test_a_burst_with_no_face_in_it_says_so(self):
+        report = liveness.analyse([None, None, None, None])
+        self.assertFalse(report["blink"])
+        self.assertEqual(report["reason"], "no_face")
+        self.assertEqual(report["seen"], 0)
+        self.assertIsNone(report["open_ratio"])
+
+
 class EnvironmentTests(unittest.TestCase):
     def test_the_delta_comes_from_the_environment(self):
         os.environ["LIVENESS_DELTA"] = "0.11"

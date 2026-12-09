@@ -136,9 +136,13 @@
         say("Didn't catch a blink", 'warn');
         if (nextStep) nextStep.textContent = "Didn't catch a blink. Try again: look at the camera and blink once.";
       },
-      onGiveUp: () => {
+      onGiveUp: (last) => {
         say('No blink seen', 'warn');
-        if (nextStep) nextStep.textContent = 'No blink seen. Press Scan now to try again.';
+        if (nextStep) {
+          nextStep.textContent = (last && last.message)
+            ? last.message
+            : 'No blink seen. Press Scan now to try again.';
+        }
         againBtn.hidden = false;
       },
       onError: (err) => {
