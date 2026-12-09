@@ -10,6 +10,8 @@ import os
 
 import numpy as np
 
+from liveness import offset_from_kps
+
 log = logging.getLogger("face-service")
 
 
@@ -42,8 +44,7 @@ class InsightFaceBackend:
     def turn_measure(self, image_bytes: bytes):
         """How far the nose sits off the middle of the eye line, from the five keypoints.
 
-        Positive means the person turned to their own right. None when no face is found
-        or the eyes are too close together to measure.
+        Positive means the person turned to their own right. None when no face is found.
         """
         import cv2
 
@@ -55,20 +56,7 @@ class InsightFaceBackend:
         if not faces:
             return None
         face = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
-        kps = np.asarray(face.kps, dtype=np.float64)
-        if kps.shape[0] < 3:
-            return None
-        left, right, nose = kps[0], kps[1], kps[2]
-        axis = right - left
-        span = float(axis @ axis)
-        if span <= 0:
-            return None
-        # Where the nose lands along the eye line: 0 at one eye, 1 at the other, 0.5 dead
-        # centre. The projection is scale free, so distance and image size drop out.
-        where = float((nose - left) @ axis) / span
-        if not np.isfinite(where):
-            return None
-        return (0.5 - where) * 2.0
+        return offset_from_kps(face.kps)
 
 
 class StubBackend:

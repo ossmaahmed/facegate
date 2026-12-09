@@ -333,13 +333,17 @@ def _turn_note(report):
     needed = report.get("needed")
     if reason == "no_face" and seen is not None:
         return f"The camera found a face in {seen} of {frames if frames is not None else '?'} frames."
+    if reason == "frozen":
+        return "The camera saw no movement at all in that burst."
     if reason == "not_facing":
         return "The head was already turned when the camera looked."
     if reason == "wrong_way":
         return "The head turned the other way."
     if isinstance(best, (int, float)) and isinstance(needed, (int, float)):
         where = f", {seen}/{frames} frames with a face" if seen is not None else ""
-        return f"Head turn measured {best:.2f}, needs {needed:.2f}{where}."
+        span = report.get("span")
+        moved = f", it moved {span:.2f} in all" if isinstance(span, (int, float)) else ""
+        return f"Head turn measured {best:.2f}, needs {needed:.2f}{where}{moved}."
     return ""
 
 

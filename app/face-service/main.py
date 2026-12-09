@@ -166,14 +166,15 @@ def turn(body: TurnIn):
     report = judge(turns, body.direction, frame_ms=body.gap_ms or DEFAULT_FRAME_MS)
     # A miss is logged loudly and with the numbers: best_turn against needed is what
     # tells a threshold that is too high from a head that turned the other way (which
-    # would mean the direction is wired backwards) from a face the detector never found.
+    # would mean the direction is wired backwards), from a face the detector never found,
+    # from a measurement that never moved (span=0, which is a code fault, not a person).
     logger = log.info if report["turn"] else log.warning
     logger(
         "turn ok=%s reason=%s dir=%s frames=%s seen=%s distinct=%s gap_ms=%s "
-        "best_turn=%s needed=%s other_way=%s",
+        "best_turn=%s needed=%s other_way=%s base=%s span=%s",
         report["turn"], report["reason"], report["direction"], report["frames"],
         report["seen"], report["distinct"], report["frame_ms"], report["best_turn"],
-        report["needed"], report["other_way"],
+        report["needed"], report["other_way"], report["base"], report["span"],
     )
     return {
         **report,

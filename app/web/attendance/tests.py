@@ -580,7 +580,10 @@ class ScanRuleTests(TestCase):
         self.record(AttendanceRecord.CHECK_IN, 9, 0)
         self.record(AttendanceRecord.BREAK_START, 13, 0)
         self.record(AttendanceRecord.BREAK_END, 14, 25)
-        facts = services.day_detail(self.employee, self.today)
+        # Frozen inside the shift on purpose: after the shift ends the day also reports
+        # "No check-out", which is right but is not what this test is about.
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 14, 30)):
+            facts = services.day_detail(self.employee, self.today)
         self.assertEqual(facts["break_text"], "13:00 - 14:25")
         self.assertEqual(facts["flag"], "Break ran 25 min past the window")
         self.assertEqual(facts["flag_minutes"], 25)
@@ -1050,7 +1053,10 @@ class DayLogTests(TestCase):
         self.assertEqual(row["net"], "8h 00m")
 
     def test_still_checked_in_has_no_check_out_and_counts_up_to_now(self):
-        start = timezone.now() - dt.timedelta(hours=2)
+        # Pinned to the afternoon: "two hours ago" has to stay inside today, or a suite run
+        # just after midnight reads the record as yesterday's and the row comes back empty.
+        freeze_clock(self, at(self.today, 15, 0))
+        start = at(self.today, 13, 0)
         AttendanceRecord.objects.create(employee=self.sara, kind="check_in", recorded_at=start, score=0.8)
         row = self.row()
         self.assertIsNone(row["check_out"])
@@ -1697,6 +1703,13 @@ class TurnWatchTests(TestCase):
             "turn": False, "seen": 0, "frames": 16, "reason": "no_face"})
         self.assertIn("found a face in 0 of 16", watched.json()["note"])
 
+    def test_a_frozen_burst_says_the_camera_saw_no_movement(self):
+        data = self.ask()
+        watched = self.watch(data["token"], {
+            "turn": False, "reason": "frozen", "seen": 16, "frames": 16, "span": 0.0})
+        self.assertEqual(watched.json()["reason"], "frozen")
+        self.assertIn("no movement", watched.json()["note"])
+
     def test_a_turn_the_other_way_says_so(self):
         data = self.ask()
         watched = self.watch(data["token"], {
@@ -1754,6 +1767,13 @@ class TurnPlumbingTests(SimpleTestCase):
         self.assertIn("const BURST_GAP_MS = 75;", source)
         self.assertIn("const BURST_FRAMES = 16;", source)
         self.assertIn("gap_ms: burst.gapMs", source)
+
+    def test_the_employee_pages_show_words_not_measurements(self):
+        static = self.app / "web" / "attendance" / "static" / "js"
+        for name in ("me.js", "kiosk.js"):
+            source = (static / name).read_text()
+            self.assertNotIn("data.note", source, name)
+            self.assertIn("Turn your head a little further", source, name)
 
     def test_no_page_still_watches_for_a_blink(self):
         static = self.app / "web" / "attendance" / "static" / "js"
