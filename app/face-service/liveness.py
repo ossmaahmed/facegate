@@ -2,15 +2,33 @@
 
 The signal is the mean brightness inside the two eye boxes divided by the brightness of
 the skin just below them. When the eyes close the dark iris disappears behind the lid, so
-that ratio rises; a blink is a clear rise and a return inside one burst of frames.
+that ratio rises; a blink is a short rise and a return to normal inside one burst.
 
 This is a heuristic, not an anti-spoofing model. It stops the obvious attack (a photo or a
 still screen held up to the camera) and its threshold needs calibrating on the real camera.
+
+A real webcam is not a lab: the face moves, the light drifts, and a few frames of a burst
+land on a turned head and come back empty. So the detector compares each moment with the
+frames just around it rather than with one fixed number, and it accepts a one to three
+frame dip anywhere inside the burst as long as the eyes come back open afterwards.
 """
 import os
 
-# How far above its own baseline the eye/skin ratio has to rise to count as a blink.
-DELTA = float(os.environ.get("LIVENESS_DELTA", "0.06"))
+# How far above its own local baseline the eye/skin ratio has to rise to count as a blink.
+# Raising it asks for a more obvious blink (fewer false accepts, more missed blinks);
+# lowering it accepts a smaller one (easier on a dim webcam, more chance that noise in
+# the eye box counts as a blink). 0.03 is deliberately forgiving: on an ordinary laptop
+# camera in ordinary room light a real blink often moves this ratio by only 0.03-0.05.
+DELTA = float(os.environ.get("LIVENESS_DELTA", "0.03"))
+
+# A blink is 100-400 ms. A dip longer than this is somebody holding their eyes shut.
+MAX_CLOSED_FRAMES = 3
+# Frames used on each side to work out what "open eyes" means for that moment.
+BASELINE_FRAMES = 4
+# How far a rise has to clear the frame-to-frame jitter to be believed.
+NOISE_FACTOR = 2.5
+# Below this the jitter is camera quantisation, not a shaky face.
+NOISE_FLOOR = 0.004
 
 
 def eye_ratio(eye_mean, skin_mean):
@@ -20,18 +38,81 @@ def eye_ratio(eye_mean, skin_mean):
     return float(eye_mean) / float(skin_mean)
 
 
-def detect_blink(ratios, delta=DELTA):
-    """True when the sequence rises clearly above its own baseline and comes back.
+def _median(values):
+    ordered = sorted(values)
+    middle = len(ordered) // 2
+    if len(ordered) % 2:
+        return ordered[middle]
+    return (ordered[middle - 1] + ordered[middle]) / 2.0
 
-    A peak on the first or last frame is not a blink: the burst has to contain both the
-    closed eyes and the open ones around them.
+
+def _dips(values, delta):
+    """Runs of one to MAX_CLOSED_FRAMES raised frames, tolerating one empty frame.
+
+    Empty frames (no face found in that one) are treated as unknown rather than as
+    "eyes open", so a turned head in the middle of a blink does not split it in two.
     """
-    values = [float(r) for r in ratios if r is not None]
-    if len(values) < 3:
+    present = [v for v in values if v is not None]
+    if not present:
+        return []
+    level = _median(present) + delta * 0.5
+    runs = []
+    index = 0
+    while index < len(values):
+        value = values[index]
+        if value is not None and value >= level:
+            start = index
+            end = index
+            gap = 0
+            while end + 1 < len(values) and (end - start + 1) < MAX_CLOSED_FRAMES + 1:
+                nxt = values[end + 1]
+                if nxt is None and gap == 0:
+                    gap = 1
+                    end += 1
+                    continue
+                if nxt is not None and nxt >= level:
+                    end += 1
+                    continue
+                break
+            runs.append((start, end))
+            index = end + 1
+        else:
+            index += 1
+    return runs
+
+
+def _neighbours(values, index, step, count):
+    """The nearest `count` known ratios walking away from `index`."""
+    found = []
+    cursor = index + step
+    while 0 <= cursor < len(values) and len(found) < count:
+        if values[cursor] is not None:
+            found.append(values[cursor])
+        cursor += step
+    return found
+
+
+def detect_blink(ratios, delta=DELTA):
+    """True when the sequence shows a short dip in eye openness that comes back.
+
+    Each candidate dip is judged against the open-eye frames immediately around it, so a
+    slow drift in the light, or the person leaning closer, does not hide or fake a blink.
+    A dip that runs into the end of the burst is not a blink: the eyes have to open
+    again inside the window, which is what a photo or a still screen never does.
+    """
+    values = [None if r is None else float(r) for r in ratios]
+    if sum(1 for value in values if value is not None) < 4:
         return False
-    baseline_values = sorted(values)[: max(1, len(values) // 2)]
-    baseline = sum(baseline_values) / len(baseline_values)
-    peak = max(values)
-    if peak - baseline < delta:
-        return False
-    return 0 < values.index(peak) < len(values) - 1
+    for start, end in _dips(values, delta):
+        before = _neighbours(values, start, -1, BASELINE_FRAMES)
+        after = _neighbours(values, end, 1, BASELINE_FRAMES)
+        if not before or not after:
+            continue  # no open-eye frame on one side: unproven, not a blink
+        open_frames = before + after
+        baseline = _median(open_frames)
+        peak = max(value for value in values[start:end + 1] if value is not None)
+        jitter = _median([abs(value - baseline) for value in open_frames])
+        needed = max(delta, NOISE_FACTOR * jitter, NOISE_FLOOR)
+        if peak - baseline >= needed:
+            return True
+    return False

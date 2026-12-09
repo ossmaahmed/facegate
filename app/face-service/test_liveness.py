@@ -1,0 +1,103 @@
+"""Tests for the blink detector. Standard library only: run from face-service/ with
+
+    python3 -m unittest test_liveness
+
+The ratios here are eye brightness over skin brightness: open eyes sit around 0.90-0.95,
+a blink pushes the ratio up for one to three frames.
+"""
+import importlib
+import os
+import unittest
+
+import liveness
+
+
+OPEN = [0.93, 0.94, 0.92, 0.93, 0.95, 0.93, 0.94, 0.92, 0.93, 0.94, 0.93, 0.92]
+
+
+def with_dip(dip, at=5):
+    values = list(OPEN)
+    values[at:at + len(dip)] = dip
+    return values
+
+
+class EyeRatioTests(unittest.TestCase):
+    def test_ratio_is_eyes_over_skin(self):
+        self.assertAlmostEqual(liveness.eye_ratio(90, 100), 0.9)
+
+    def test_no_skin_reading_is_not_a_ratio(self):
+        self.assertIsNone(liveness.eye_ratio(90, 0))
+        self.assertIsNone(liveness.eye_ratio(90, None))
+
+
+class DetectBlinkTests(unittest.TestCase):
+    def test_open_eyes_all_the_way_through_is_not_a_blink(self):
+        self.assertFalse(liveness.detect_blink(OPEN))
+
+    def test_a_single_closed_frame_is_a_blink(self):
+        self.assertTrue(liveness.detect_blink(with_dip([1.02])))
+
+    def test_a_small_dip_still_counts_at_the_default_delta(self):
+        """A dim webcam in ordinary room light moves this ratio by very little."""
+        self.assertTrue(liveness.detect_blink(with_dip([0.975])))
+
+    def test_two_closed_frames_are_a_blink(self):
+        self.assertTrue(liveness.detect_blink(with_dip([1.01, 1.02])))
+
+    def test_a_dip_with_no_open_frame_after_it_is_not_a_blink(self):
+        """Eyes shut when the window ends proves nothing: a photo can do that too."""
+        values = list(OPEN[:6]) + [1.02, 1.02, 1.02]
+        self.assertFalse(liveness.detect_blink(values))
+
+    def test_a_dip_on_the_first_frame_is_not_a_blink(self):
+        self.assertFalse(liveness.detect_blink([1.02, 0.93, 0.94, 0.92, 0.93, 0.94]))
+
+    def test_eyes_held_shut_across_the_whole_window_is_not_a_blink(self):
+        self.assertFalse(liveness.detect_blink([1.02, 1.02, 1.02, 1.02, 0.93, 0.94]))
+
+    def test_a_flat_photo_is_not_a_blink(self):
+        self.assertFalse(liveness.detect_blink([0.93] * 14))
+
+    def test_camera_noise_is_not_a_blink(self):
+        noisy = [0.930, 0.936, 0.929, 0.934, 0.928, 0.935, 0.931, 0.937, 0.930, 0.934]
+        self.assertFalse(liveness.detect_blink(noisy))
+
+    def test_a_missing_frame_inside_the_blink_does_not_hide_it(self):
+        """A turned head loses a frame; the blink either side of it is still a blink."""
+        self.assertTrue(liveness.detect_blink(with_dip([1.01, None, 1.02])))
+
+    def test_the_baseline_follows_a_drifting_light(self):
+        """Leaning closer lifts every ratio; a blink on top of that is still a blink."""
+        drifted = [round(value + 0.06, 3) for value in OPEN]
+        drifted[5] = round(drifted[5] + 0.045, 3)
+        self.assertTrue(liveness.detect_blink(drifted))
+        self.assertFalse(liveness.detect_blink([round(value + 0.06, 3) for value in OPEN]))
+
+    def test_too_few_frames_to_judge(self):
+        self.assertFalse(liveness.detect_blink([0.9, 1.2]))
+        self.assertFalse(liveness.detect_blink([None, None, None, None]))
+
+    def test_a_stricter_delta_ignores_a_small_dip(self):
+        self.assertFalse(liveness.detect_blink(with_dip([0.975]), delta=0.09))
+
+    def test_a_looser_delta_accepts_a_smaller_one(self):
+        self.assertTrue(liveness.detect_blink(with_dip([0.955]), delta=0.02))
+        self.assertFalse(liveness.detect_blink(with_dip([0.955]), delta=0.06))
+
+
+class EnvironmentTests(unittest.TestCase):
+    def test_the_delta_comes_from_the_environment(self):
+        os.environ["LIVENESS_DELTA"] = "0.11"
+        try:
+            reloaded = importlib.reload(liveness)
+            self.assertEqual(reloaded.DELTA, 0.11)
+        finally:
+            del os.environ["LIVENESS_DELTA"]
+            importlib.reload(liveness)
+
+    def test_the_default_is_more_forgiving_than_the_old_hard_coded_value(self):
+        self.assertLess(liveness.DELTA, 0.06)
+
+
+if __name__ == "__main__":
+    unittest.main()

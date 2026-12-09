@@ -26,6 +26,8 @@
   // The result line has to survive the stop that follows it, so it is kept here and
   // painted again once the camera has finished shutting down.
   let lastLine = { text: 'Camera off', state: 'idle' };
+  // One blink watch at a time, so two scans in flight cannot talk over each other.
+  let watching = false;
 
   function say(text, state) {
     lastLine = { text: text, state: state || 'idle' };
@@ -51,7 +53,10 @@
           : 'Camera off', 'idle');
       }
     },
-    onResult: (response, data) => {
+    onResult: handle,
+  });
+
+  function handle(response, data) {
       if (!response) {
         say('Camera or network error', 'error');
         return;
@@ -85,8 +90,7 @@
         return;
       }
       if (data.reason === 'no_blink') {
-        say('Blink to confirm', 'warn');
-        if (nextStep) nextStep.textContent = 'Hold still and blink once. A photo cannot blink.';
+        watchBlink(data.token);
         return;
       }
       if (data.reason === 'inactive') {
@@ -99,8 +103,50 @@
         return;
       }
       say('Looking for a face', 'idle');
-    },
-  });
+  }
+
+  /* The face is known, only the blink is missing. Say what happens at each step and ask
+     for another try instead of repeating the same prompt. */
+  function watchBlink(token) {
+    if (watching) return;
+    scanner.pause(true);
+    say('Blink to confirm', 'warn');
+    if (nextStep) nextStep.textContent = 'Hold still and blink once. A photo cannot blink.';
+    if (!token) return;
+    watching = true;
+    scanner.watchBlink(token, {
+      tries: 3,
+      onTrying: (attempt) => {
+        say('Watching for a blink', 'warn');
+        if (nextStep) nextStep.textContent = attempt === 1
+          ? 'Hold still and blink once. A photo cannot blink.'
+          : 'One more time: look at the camera and blink once.';
+      },
+      onBlink: () => {
+        say('Blink detected, checking...', 'ok');
+        if (nextStep) nextStep.textContent = 'Blink detected, checking...';
+      },
+      onMiss: () => {
+        say("Didn't catch a blink", 'warn');
+        if (nextStep) nextStep.textContent = "Didn't catch a blink. Try again: look at the camera and blink once.";
+      },
+      onGiveUp: () => {
+        say('No blink seen', 'warn');
+        if (nextStep) nextStep.textContent = 'No blink seen. Press Scan now to try again.';
+        againBtn.hidden = false;
+      },
+      onError: (err) => {
+        const expired = err && err.reason === 'expired';
+        say(expired ? 'Starting again' : 'Camera or network error', expired ? 'warn' : 'error');
+        if (nextStep && expired) nextStep.textContent = 'That check took too long, so it restarted. Look at the camera.';
+      },
+      onResult: (response, data) => {
+        if (response && response.ok) handle(response, data);
+        scanner.stop('result');
+      },
+      onDone: () => { watching = false; scanner.pause(false); },
+    });
+  }
 
   // Leave requests: the employee asks, the owner decides.
   const leaveForm = document.getElementById('leave-form');
@@ -132,6 +178,32 @@
       }
     });
   }
+
+  /* The hours on this page come from the admin's saved schedule, and the schedule is read
+     live on every request. So a change the admin saves shows up here on its own: the page
+     asks again every ten seconds, and immediately when the tab comes back into view,
+     instead of leaving the employee with stale numbers until they reload or sign in. */
+  const todayLine = document.getElementById('today-line');
+  const todayShift = document.getElementById('today-shift');
+  const todayBreak = document.getElementById('today-break');
+  const todayNext = document.getElementById('today-next');
+
+  async function refreshToday() {
+    const res = await window.FaceGate.getJSON('/api/me/today');
+    if (!res.ok || !res.data) return;
+    const data = res.data;
+    if (todayLine) {
+      todayLine.textContent = 'Your shift ' + data.shift
+        + (data.break_window ? ', break ' + data.break_window : '');
+    }
+    if (todayShift) todayShift.textContent = data.shift;
+    if (todayBreak) todayBreak.textContent = data.break_window || 'None set';
+    if (todayNext && data.next_step) todayNext.textContent = data.next_step;
+  }
+
+  setInterval(refreshToday, 10000);
+  window.addEventListener('focus', refreshToday);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
 
   startBtn.addEventListener('click', () => scanner.start());
   stopBtn.addEventListener('click', () => scanner.stop('manual'));

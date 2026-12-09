@@ -12,7 +12,9 @@ window.FaceGateScanner = (function () {
   const DEFAULT_IDLE_MS = 120000; // two minutes
   // A scan is a short burst rather than one frame: the face-service needs a few frames
   // to see a blink, which is what separates a person from a photo of one.
-  const BURST_FRAMES = 8;
+  // About three seconds of frames: a blink is easy to miss in one and a half, and the
+  // face-service needs to see the eyes open again on both sides of it.
+  const BURST_FRAMES = 14;
   const BURST_GAP_MS = 220;
 
   function mount(options) {
@@ -108,6 +110,56 @@ window.FaceGateScanner = (function () {
       }
     }
 
+    /* A face that matched but did not blink yet: watch fresh bursts for one.
+
+       /api/liveness answers blink or no blink for the burst it was given, so the page can
+       say what is happening at each step and invite another try, instead of holding the
+       same prompt until the person gives up. The token is what lets /api/record write the
+       scan afterwards without matching the face a second time. */
+    async function watchBlink(token, options) {
+      const step = options || {};
+      const tries = step.tries || 3;
+      try {
+        for (let attempt = 1; attempt <= tries; attempt += 1) {
+          if (!running) return null;
+          if (step.onTrying) step.onTrying(attempt);
+          const frames = await captureBurst();
+          let response;
+          try {
+            response = await postJSON('/api/liveness', { token: token, frames: frames });
+          } catch (err) {
+            if (step.onError) step.onError(err);
+            return null;
+          }
+          const data = (response && response.data) || {};
+          if (response && response.ok && data.blink) {
+            if (step.onBlink) step.onBlink();
+            let recorded;
+            try {
+              recorded = await postJSON('/api/record', { token: token });
+            } catch (err) {
+              if (step.onError) step.onError(err);
+              return null;
+            }
+            if (step.onResult) step.onResult(recorded, (recorded && recorded.data) || {});
+            return recorded;
+          }
+          if (data.reason === 'expired' || data.reason === 'face_service_down') {
+            if (step.onError) step.onError(data);
+            return null;
+          }
+          if (step.onMiss) step.onMiss(attempt, tries);
+          // Let the "did not catch one" line be read before the next try starts,
+          // otherwise it is replaced in the same frame and nobody ever sees it.
+          if (attempt < tries) await sleep(900);
+        }
+        if (step.onGiveUp) step.onGiveUp();
+        return null;
+      } finally {
+        if (step.onDone) step.onDone();
+      }
+    }
+
     async function loop() {
       while (running) {
         if (!document.hidden) await scan();
@@ -123,7 +175,7 @@ window.FaceGateScanner = (function () {
       if (document.hidden && running) stop('hidden');
     });
 
-    return { start, stop, scan, pause, isRunning, setStatus };
+    return { start, stop, scan, pause, isRunning, setStatus, watchBlink, captureBurst };
   }
 
   return { mount };

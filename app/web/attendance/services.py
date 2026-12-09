@@ -95,8 +95,10 @@ def schedule_payload(day=None):
             "working_day": True,
             "shift_start": start,
             "shift_end": (dt.datetime.combine(day, start) + dt.timedelta(hours=8)).time(),
-            "break_start": None,
-            "break_end": None,
+            # A sensible break, not an empty one: a fresh install should come up with a
+            # real lunch hour rather than a shift nobody can take a break in.
+            "break_start": dt.time(13, 0),
+            "break_end": dt.time(14, 0),
             "grace_minutes": int(settings.LATE_GRACE_MINUTES or 0),
         }
     return {

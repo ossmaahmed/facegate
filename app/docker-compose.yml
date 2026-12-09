@@ -36,6 +36,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-facegate}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-facegate-local}
       MATCH_THRESHOLD: ${MATCH_THRESHOLD:-0.45}
+      # How far the eye/skin brightness has to move for a blink to count.
+      LIVENESS_DELTA: ${LIVENESS_DELTA:-0.03}
       FACE_BACKEND: ${FACE_BACKEND:-insightface}
     depends_on:
       postgres:

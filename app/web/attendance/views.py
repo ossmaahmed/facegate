@@ -3,6 +3,7 @@ import json
 import logging
 
 from django.conf import settings
+from django.core import signing
 from django.db import connection
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
@@ -275,17 +276,132 @@ def me_page(request):
     })
 
 
-@require_POST
-def api_verify(request):
-    data = _json_body(request)
+LIVENESS_TOKEN_SALT = "facegate-liveness"
+# Long enough for a slow blink and a second try, short enough that a face seen a minute
+# ago is not a licence to record a scan now.
+LIVENESS_TOKEN_MAX_AGE = 120
+
+
+def _score_of(result):
+    try:
+        return float(result.get("score") or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _live_token(employee_id, score):
+    """A short-lived proof that this server matched that face a moment ago."""
+    return signing.dumps({"employee_id": employee_id, "score": score}, salt=LIVENESS_TOKEN_SALT)
+
+
+def _read_live_token(token):
+    """(employee_id, score) from a token we minted, or (None, 0.0) when it is not ours."""
+    if not isinstance(token, str) or not token:
+        return None, 0.0
+    try:
+        data = signing.loads(token, salt=LIVENESS_TOKEN_SALT, max_age=LIVENESS_TOKEN_MAX_AGE)
+    except signing.BadSignature:
+        return None, 0.0
+    try:
+        return int(data["employee_id"]), float(data.get("score") or 0.0)
+    except (KeyError, TypeError, ValueError):
+        return None, 0.0
+
+
+def _burst_frames(data):
+    """The frames of a scan burst, or None when the request does not carry a usable one."""
     frames = (data or {}).get("frames")
     if not isinstance(frames, list) or not 2 <= len(frames) <= settings.LIVENESS_FRAMES:
-        return JsonResponse({"match": False, "reason": "bad_image"}, status=400)
+        return None
     frames = [
         frame for frame in frames
         if isinstance(frame, str) and 0 < len(frame) <= settings.MAX_IMAGE_B64_BYTES
     ]
     if len(frames) < 2:
+        return None
+    return frames
+
+
+def _record_response(request, employee_id, score):
+    """Write the scan for a face that has already been matched and proved live."""
+    # A signed-in employee can only record their own attendance.
+    me = current_employee(request)
+    if me is not None and me.id != employee_id:
+        audit("verify_wrong_employee", request, employee=me, detail=str(employee_id))
+        return JsonResponse({
+            "match": False,
+            "reason": "not_you",
+            "message": "That is not the face on this account.",
+        })
+    name = None
+    employee = Employee.objects.filter(id=employee_id).first()
+    if employee is not None:
+        name = employee.name
+    record, status = record_attendance(employee_id, score)
+    if record is None and status == "done":
+        audit("verify_refused", request, employee=employee, detail="already checked out")
+        return JsonResponse({
+            "match": True,
+            "refused": True,
+            "reason": "done",
+            "employee_id": employee_id,
+            "name": name,
+            "message": "You are done for the day. See you tomorrow.",
+        })
+    if record is None:
+        audit("verify_inactive", request, detail=str(employee_id))
+        return JsonResponse({"match": False, "reason": "inactive", "name": name})
+    local = timezone.localtime(record.recorded_at)
+    audit(
+        "verify_duplicate" if status == "duplicate" else "verify_match",
+        request,
+        employee=record.employee,
+        detail=f"{record.kind} score={score}",
+    )
+    return JsonResponse({
+        "match": True,
+        "duplicate": status == "duplicate",
+        "employee_id": record.employee_id,
+        "name": record.employee.name,
+        "kind": record.kind,
+        "time": local.strftime("%H:%M"),
+        "date": local.strftime("%Y-%m-%d"),
+        "late": record.is_late,
+        "late_minutes": record.late_minutes,
+        "score": score,
+    })
+
+
+@require_GET
+def api_me_today(request):
+    """Today's hours as the admin last saved them, for the employee page to repaint itself.
+
+    The schedule is read live on every request, so the page does not need a reload to see
+    a change the admin just saved: it asks again and swaps the lines in place.
+    """
+    employee = current_employee(request)
+    if employee is None:
+        return JsonResponse({"error": "unauthorized"}, status=401)
+    today = employee_today(employee)
+    detail = today["detail"]
+    return JsonResponse({
+        "shift": today["shift"],
+        "break_window": today["break_window"] or "",
+        "next_step": today["next_step"],
+        "status": detail.get("status"),
+        "status_kind": detail.get("status_kind"),
+        "check_in": detail.get("check_in") or "",
+        "break_taken": detail.get("break_text") or "",
+        "check_out": detail.get("check_out") or "",
+        "net": detail.get("net") or "",
+    })
+
+
+@require_POST
+def api_verify(request):
+    data = _json_body(request)
+    frames = _burst_frames(data)
+    if frames is None:
         return JsonResponse({"match": False, "reason": "bad_image"}, status=400)
 
     # The middle frame is the one the person is most likely to be looking straight ahead
@@ -308,71 +424,75 @@ def api_verify(request):
             audit("liveness_error", request, detail=exc)
             return JsonResponse({"match": False, "reason": "face_service_down"}, status=502)
         if not live.get("blink"):
+            # The face is known, only the blink is missing. The token lets the browser
+            # watch a fresh burst for one without matching the face again, and /api/record
+            # will not write anything without it.
             audit("verify_no_blink", request, detail=str(result.get("employee_id")))
             return JsonResponse({
                 "match": False,
                 "reason": "no_blink",
                 "name": result.get("name"),
+                "token": _live_token(result.get("employee_id"), _score_of(result)),
                 "message": "Blink once and look at the camera.",
             })
+        return _record_response(request, result["employee_id"], _score_of(result))
 
-    if result.get("match"):
-        try:
-            score = float(result.get("score") or 0.0)
-        except (TypeError, ValueError):
-            score = 0.0
-        # A signed-in employee can only record their own attendance.
-        me = current_employee(request)
-        if me is not None and me.id != result.get("employee_id"):
-            audit("verify_wrong_employee", request, employee=me, detail=str(result.get("employee_id")))
-            return JsonResponse({
-                "match": False,
-                "reason": "not_you",
-                "message": "That is not the face on this account.",
-            })
-        record, status = record_attendance(result["employee_id"], score)
-        if record is None and status == "done":
-            employee = Employee.objects.filter(id=result["employee_id"]).first()
-            audit("verify_refused", request, employee=employee, detail="already checked out")
-            return JsonResponse({
-                "match": True,
-                "refused": True,
-                "reason": "done",
-                "employee_id": result["employee_id"],
-                "name": result.get("name"),
-                "message": "You are done for the day. See you tomorrow.",
-            })
-        if record is None:
-            audit("verify_inactive", request, detail=str(result.get("employee_id")))
-            return JsonResponse({
-                "match": False,
-                "reason": "inactive",
-                "name": result.get("name"),
-            })
-        local = timezone.localtime(record.recorded_at)
-        audit(
-            "verify_duplicate" if status == "duplicate" else "verify_match",
-            request,
-            employee=record.employee,
-            detail=f"{record.kind} score={result.get('score')}",
-        )
-        return JsonResponse({
-            "match": True,
-            "duplicate": status == "duplicate",
-            "employee_id": record.employee_id,
-            "name": record.employee.name,
-            "kind": record.kind,
-            "time": local.strftime("%H:%M"),
-            "date": local.strftime("%Y-%m-%d"),
-            "late": record.is_late,
-            "late_minutes": record.late_minutes,
-            "score": result.get("score"),
-        })
 
     # no_face, no_employees (nobody enrolled yet) or a below-threshold score.
     reason = result.get("reason") or "no_match"
     audit("verify_no_match", request, detail=f"score={result.get('score')} reason={reason}")
     return JsonResponse({"match": False, "reason": reason, "score": result.get("score")})
+
+
+@require_POST
+def api_liveness(request):
+    """Watch one burst for a blink, for a face that already matched.
+
+    The token comes from /api/verify when it saw the face but not a blink. Nothing is
+    written here: a blink only earns the right to call /api/record.
+    """
+    data = _json_body(request)
+    employee_id, score = _read_live_token((data or {}).get("token"))
+    if employee_id is None:
+        return JsonResponse({
+            "blink": False,
+            "reason": "expired",
+            "message": "That check took too long. Look at the camera and try again.",
+        }, status=400)
+    frames = _burst_frames(data)
+    if frames is None:
+        return JsonResponse({"blink": False, "reason": "bad_image"}, status=400)
+    try:
+        live = face_client.liveness(frames)
+    except face_client.FaceServiceError as exc:
+        log.warning("face-service error on liveness: %s", exc)
+        audit("liveness_error", request, detail=exc)
+        return JsonResponse({"blink": False, "reason": "face_service_down"}, status=502)
+    if not live.get("blink"):
+        audit("liveness_no_blink", request, detail=str(employee_id))
+        return JsonResponse({
+            "blink": False,
+            "reason": "no_blink",
+            "seen": live.get("seen"),
+            "message": "No blink seen. Look at the camera and blink once.",
+        })
+    audit("liveness_blink", request, detail=str(employee_id))
+    return JsonResponse({"blink": True, "seen": live.get("seen")})
+
+
+@require_POST
+def api_record(request):
+    """Record the scan once the burst showed a blink."""
+    data = _json_body(request)
+    employee_id, score = _read_live_token((data or {}).get("token"))
+    if employee_id is None:
+        return JsonResponse({
+            "match": False,
+            "reason": "expired",
+            "message": "That check took too long. Look at the camera and try again.",
+        }, status=400)
+    return _record_response(request, employee_id, score)
+
 
 
 @require_POST

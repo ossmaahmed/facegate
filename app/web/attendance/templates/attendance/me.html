@@ -38,7 +38,7 @@
       <div>
         <div class="page-title">My attendance</div>
         <div class="page-sub">
-          {{ summary.month_label }} <span aria-hidden="true">&middot;</span> Your shift {{ today.shift }}{% if today.break_window %}, break {{ today.break_window }}{% endif %}
+          {{ summary.month_label }} <span aria-hidden="true">&middot;</span> <span id="today-line">Your shift {{ today.shift }}{% if today.break_window %}, break {{ today.break_window }}{% endif %}</span>
         </div>
       </div>
       <div class="spacer"></div>
@@ -92,12 +92,12 @@
               <span class="badge badge-{{ today.detail.status_kind }}"><span class="dot"></span>{{ today.detail.status }}</span>
               {% if today.detail.check_in %}<span class="hint">since {{ today.detail.check_in }}</span>{% endif %}
             </div>
-            <div class="row-between"><span class="k">Your shift today</span><span class="v num">{{ today.shift }}</span></div>
-            <div class="row-between"><span class="k">Break window</span><span class="v num">{{ today.break_window|default:"None set" }}</span></div>
+            <div class="row-between"><span class="k">Your shift today</span><span class="v num" id="today-shift">{{ today.shift }}</span></div>
+            <div class="row-between"><span class="k">Break window</span><span class="v num" id="today-break">{{ today.break_window|default:"None set" }}</span></div>
             <div class="row-between"><span class="k">Break taken</span><span class="v num">{{ today.detail.break_text|default:"—" }}</span></div>
             <div class="row-between"><span class="k">Check-out</span><span class="v num">{{ today.detail.check_out|default:"Not yet" }}</span></div>
             <div class="row-between"><span class="k">Net hours so far</span><span class="v num">{{ today.detail.net|default:"0h 00m" }}</span></div>
-            <div class="tp-hint">{{ today.next_step }}</div>
+            <div class="tp-hint" id="today-next">{{ today.next_step }}</div>
           </div>
         </div>
       </section>

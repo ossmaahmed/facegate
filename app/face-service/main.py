@@ -143,7 +143,7 @@ def verify(body: VerifyIn):
     return result
 
 
-MAX_LIVENESS_FRAMES = int(os.environ.get("LIVENESS_MAX_FRAMES", "12"))
+MAX_LIVENESS_FRAMES = int(os.environ.get("LIVENESS_MAX_FRAMES", "16"))
 
 
 @app.post("/liveness")

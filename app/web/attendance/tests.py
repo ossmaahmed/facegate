@@ -5,10 +5,12 @@ Run inside the stack with `make test`, or locally with any Django settings modul
 """
 import datetime as dt
 import json
+import pathlib
 from unittest import mock
 
+from django.conf import settings
 from django.db.models import ProtectedError
-from django.test import Client, TestCase, override_settings
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 from django.utils import timezone
 
 from attendance import face_client, services
@@ -1172,3 +1174,174 @@ class NotStartedTests(TestCase):
                                         recorded_at=at(self.today, 8, 0), score=0.9)
         post_json(self.client, f"/api/employees/{employee.id}/delete", {})
         self.assertContains(self.client.get(f"/admin/archive/{employee.id}"), "Not yet started")
+
+
+class BlinkWatchTests(TestCase):
+    """The two-step path: the face matched, the burst missed the blink, the person retries.
+
+    Watching for the blink is its own request so the page can say "Blink detected,
+    checking..." the moment one is seen, and so a missed blink can invite another try
+    instead of repeating one prompt forever. Nothing is written until /api/record.
+    """
+
+    def setUp(self):
+        self.client = Client()
+        self.employee, _ = make_employee()
+        self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
+
+    def miss_a_blink(self):
+        with mock.patch("attendance.views.face_client.verify", return_value=self.match), \
+             mock.patch("attendance.views.face_client.liveness", return_value={"blink": False}):
+            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
+        data = response.json()
+        self.assertEqual(data["reason"], "no_blink")
+        return data
+
+    def test_a_missed_blink_hands_back_a_token_and_writes_nothing(self):
+        data = self.miss_a_blink()
+        self.assertTrue(data["token"])
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_watching_a_blink_writes_nothing_and_then_the_record_lands(self):
+        token = self.miss_a_blink()["token"]
+        with mock.patch("attendance.views.face_client.liveness", return_value={"blink": True, "seen": 14}):
+            watched = post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES})
+        self.assertEqual(watched.status_code, 200)
+        self.assertTrue(watched.json()["blink"])
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+        recorded = post_json(self.client, "/api/record", {"token": token})
+        self.assertEqual(recorded.status_code, 200)
+        self.assertEqual(recorded.json()["kind"], "check_in")
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
+
+    def test_a_watched_window_without_a_blink_says_so(self):
+        token = self.miss_a_blink()["token"]
+        with mock.patch("attendance.views.face_client.liveness", return_value={"blink": False, "seen": 14}):
+            watched = post_json(self.client, "/api/liveness", {"token": token, "frames": FRAMES})
+        self.assertEqual(watched.status_code, 200)
+        self.assertEqual(watched.json()["reason"], "no_blink")
+        self.assertIn("No blink seen", watched.json()["message"])
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_a_token_this_server_did_not_mint_is_refused(self):
+        self.assertEqual(post_json(self.client, "/api/liveness", {"token": "nope", "frames": FRAMES}).status_code, 400)
+        self.assertEqual(post_json(self.client, "/api/record", {"token": "nope"}).status_code, 400)
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_a_token_signed_for_something_else_is_refused(self):
+        from django.core import signing
+
+        other = signing.dumps({"employee_id": self.employee.id, "score": 0.9}, salt="not-liveness")
+        self.assertEqual(post_json(self.client, "/api/record", {"token": other}).status_code, 400)
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_a_disabled_employee_cannot_be_recorded_from_a_token(self):
+        token = self.miss_a_blink()["token"]
+        self.employee.active = False
+        self.employee.save(update_fields=["active"])
+        recorded = post_json(self.client, "/api/record", {"token": token})
+        self.assertEqual(recorded.json()["reason"], "inactive")
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+
+class LivenessPlumbingTests(SimpleTestCase):
+    """The threshold is a setting, not a constant buried in the face-service."""
+
+    def setUp(self):
+        self.app = pathlib.Path(settings.BASE_DIR).parent
+
+    def test_the_delta_is_passed_to_the_face_service(self):
+        compose = (self.app / "docker-compose.yml").read_text()
+        self.assertIn("LIVENESS_DELTA", compose)
+        self.assertIn("LIVENESS_DELTA: ${LIVENESS_DELTA:-0.03}", compose)
+
+    def test_the_delta_is_documented_for_whoever_has_to_tune_it(self):
+        example = (self.app / ".env.example").read_text()
+        self.assertIn("LIVENESS_DELTA=0.03", example)
+        self.assertIn("forgiving", example)
+        self.assertIn("too strict", example)
+        self.assertIn("too loose", example)
+
+    def test_the_face_service_reads_it_from_the_environment(self):
+        source = (self.app / "face-service" / "liveness.py").read_text()
+        self.assertIn('os.environ.get("LIVENESS_DELTA", "0.03")', source)
+
+
+class MeScheduleLiveTests(TestCase):
+    """What the admin saves is what the employee sees, without a reload or a new sign-in."""
+
+    def setUp(self):
+        self.owner = Client()
+        login_owner(self.owner)
+        self.employee, password = make_employee()
+        self.client = Client()
+        self.client.post("/login", {"username": self.employee.username, "password": password})
+        self.today = timezone.localdate()
+
+    def save_day(self, break_start, break_end, shift_start="09:00", shift_end="17:00"):
+        rows = []
+        for row in services.schedule_edit_rows():
+            values = {
+                "weekday": row["weekday"],
+                "working_day": row["weekday"] < 5,
+                "shift_start": shift_start,
+                "shift_end": shift_end,
+                "break_start": "",
+                "break_end": "",
+            }
+            if row["weekday"] == self.today.weekday():
+                values.update(working_day=True, break_start=break_start, break_end=break_end)
+            rows.append(values)
+        return post_json(self.owner, "/api/schedule", {"rows": rows})
+
+    def test_the_break_window_on_the_employee_page_is_exactly_what_was_saved(self):
+        """No swap and no rounding on the way from the schedule row to the header."""
+        self.assertEqual(self.save_day("13:05", "13:35").status_code, 200)
+        page = self.client.get("/me")
+        self.assertContains(page, "13:05 - 13:35")
+        self.assertContains(page, "09:00 - 17:00")
+
+    def test_a_saved_change_reaches_the_employee_without_a_new_sign_in(self):
+        self.save_day("13:00", "13:30")
+        first = self.client.get("/api/me/today").json()
+        self.assertEqual(first["break_window"], "13:00 - 13:30")
+        self.save_day("11:15", "11:45", shift_start="08:30", shift_end="16:30")
+        second = self.client.get("/api/me/today").json()
+        self.assertEqual(second["break_window"], "11:15 - 11:45")
+        self.assertEqual(second["shift"], "08:30 - 16:30")
+
+    def test_a_rest_day_shows_as_a_rest_day(self):
+        rows = []
+        for row in services.schedule_edit_rows():
+            rows.append({
+                "weekday": row["weekday"],
+                "working_day": row["weekday"] != self.today.weekday(),
+                "shift_start": "09:00",
+                "shift_end": "17:00",
+                "break_start": "",
+                "break_end": "",
+            })
+        post_json(self.owner, "/api/schedule", {"rows": rows})
+        self.assertEqual(self.client.get("/api/me/today").json()["shift"], "Rest day")
+
+    def test_the_employee_api_needs_an_employee_session(self):
+        self.assertEqual(Client().get("/api/me/today").status_code, 401)
+
+
+class DefaultScheduleTests(TestCase):
+    """A fresh install comes up with a real week, not an empty one."""
+
+    def test_every_day_nobody_configured_gets_a_nine_to_five_with_a_lunch_hour(self):
+        rows = list(Schedule.objects.order_by("weekday"))
+        self.assertEqual(len(rows), 7)
+        for row in rows:
+            self.assertEqual((row.shift_start, row.shift_end), (dt.time(9, 0), dt.time(17, 0)))
+            self.assertEqual((row.break_start, row.break_end), (dt.time(13, 0), dt.time(14, 0)))
+        self.assertNotIn("2", {str(row.break_end) for row in rows})
+
+    def test_the_fallback_without_rows_is_the_same_week(self):
+        Schedule.objects.all().delete()
+        payload = services.schedule_payload(timezone.localdate())
+        self.assertEqual((payload["shift_start"], payload["shift_end"]), (dt.time(9, 0), dt.time(17, 0)))
+        self.assertEqual((payload["break_start"], payload["break_end"]), (dt.time(13, 0), dt.time(14, 0)))
+        self.assertEqual(services.break_label(payload), "13:00 - 14:00")

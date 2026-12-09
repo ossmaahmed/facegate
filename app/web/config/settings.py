@@ -105,8 +105,9 @@ LATE_GRACE_MINUTES = env_int("LATE_GRACE_MINUTES", 0)
 # request body over DATA_UPLOAD_MAX_MEMORY_SIZE with a bare 400 before the view runs,
 # and a 12 MP phone photo is ~5 MB once base64-encoded, so this has to sit above it.
 MAX_IMAGE_B64_BYTES = env_int("MAX_IMAGE_B64_BYTES", 8 * 1024 * 1024)
-# A scan sends a short burst of frames so the face-service can see a blink.
-LIVENESS_FRAMES = env_int("LIVENESS_FRAMES", 12)
+# A scan sends a burst of frames so the face-service can see a blink. Fourteen frames at
+# 220 ms is about three seconds, which is long enough for a blink that starts late.
+LIVENESS_FRAMES = env_int("LIVENESS_FRAMES", 16)
 DATA_UPLOAD_MAX_MEMORY_SIZE = env_int("DATA_UPLOAD_MAX_MEMORY_SIZE", 12 * 1024 * 1024)
 FILE_UPLOAD_MAX_MEMORY_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
 

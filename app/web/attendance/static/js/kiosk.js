@@ -21,6 +21,9 @@
   const HINT_READY = 'Stand in front of the camera, look at it and blink once. Scanning starts automatically.';
 
   let overlayTimer = null;
+  // One blink watch at a time: a scan already in flight when the first watch started
+  // would otherwise open a second one and the two would overwrite each other's messages.
+  let watching = false;
 
   const scanner = window.FaceGateScanner.mount({
     video: document.getElementById('video'),
@@ -152,8 +155,7 @@
         });
         break;
       case 'no_blink':
-        scanner.setStatus('Blink to confirm', 'warn');
-        hintEl.textContent = 'Hold still and blink once. A printed photo cannot blink.';
+        watchBlink(data.token);
         break;
       case 'inactive':
         scanner.setStatus('Access disabled', 'warn');
@@ -176,6 +178,49 @@
         });
         break;
     }
+  }
+
+  /* The face is known, only the blink is missing. Say what happens at each step and ask
+     for another try, rather than sitting on one prompt forever. */
+  function watchBlink(token) {
+    if (watching) return;
+    scanner.pause(true);
+    scanner.setStatus('Blink to confirm', 'warn');
+    hintEl.textContent = 'Hold still and blink once. A printed photo cannot blink.';
+    if (!token) return;
+    watching = true;
+    scanner.watchBlink(token, {
+      tries: 3,
+      onTrying: (attempt) => {
+        scanner.setStatus('Watching for a blink', 'warn');
+        hintEl.textContent = attempt === 1
+          ? 'Hold still and blink once. A photo cannot blink.'
+          : 'One more time: look at the camera and blink once.';
+      },
+      onBlink: () => {
+        scanner.setStatus('Blink detected, checking...', 'ok');
+        hintEl.textContent = 'Blink detected, checking...';
+      },
+      onMiss: () => {
+        scanner.setStatus("Didn't catch a blink", 'warn');
+        hintEl.textContent = "Didn't catch a blink. Try again: look at the camera and blink once.";
+      },
+      onGiveUp: () => {
+        scanner.setStatus('No blink seen', 'warn');
+        hintEl.textContent = 'No blink seen. Stand in the oval, then blink once when it says Blink to confirm.';
+      },
+      onError: (err) => {
+        const expired = err && err.reason === 'expired';
+        scanner.setStatus(expired ? 'Starting again' : 'Camera or network error', expired ? 'warn' : 'error');
+        hintEl.textContent = expired
+          ? 'That check took too long, so it restarted. Look at the camera.'
+          : 'Something went wrong. Please try again.';
+      },
+      onResult: (response, data) => {
+        if (response && response.ok) handle(response, data);
+      },
+      onDone: () => { watching = false; scanner.pause(false); },
+    });
   }
 
   overlay.addEventListener('click', hideOverlay);
