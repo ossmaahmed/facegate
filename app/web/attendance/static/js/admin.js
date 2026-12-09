@@ -42,7 +42,15 @@
   };
   const BELL = '<path d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 01-3.4 0"/>';
 
+  // A day that broke a rule carries a flag from the server; the manager sees it next to
+  // the status instead of having to open the day.
   function statusBadge(row) {
+    return statusChip(row) + (row.flag
+      ? ' <span class="badge badge-warn" title="' + row.flag + '"><span class="dot"></span>Flag</span>'
+      : '');
+  }
+
+  function statusChip(row) {
     if (!row.active) return '<span class="badge badge-muted"><span class="dot"></span>Disabled</span>';
     // Before the account existed the person was not absent, they were not here yet.
     if (row.not_started) return '<span class="badge badge-muted"><span class="dot"></span>Not yet started</span>';

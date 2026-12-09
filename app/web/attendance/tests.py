@@ -46,6 +46,13 @@ def at(day, hour, minute):
     return timezone.make_aware(dt.datetime.combine(day, dt.time(hour, minute)))
 
 
+def freeze_clock(test, when):
+    """Pin the app's clock so a test scans at the hour it chose, not at the hour it runs."""
+    patcher = mock.patch("attendance.services.timezone.now", return_value=when)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
+
 def set_schedule(weekday, start, end, break_start=None, break_end=None, working_day=True, grace=0):
     """Write one weekday row of the weekly schedule."""
     def parse(value):
@@ -360,9 +367,10 @@ class ScheduleTests(TestCase):
         self.assertTrue(response.json()["problems"])
         self.assertEqual(Schedule.objects.get(weekday=0).shift_start, dt.time(9, 0))
 
-    def test_a_break_outside_the_shift_is_refused(self):
+    def test_a_break_outside_the_shift_is_refused_with_a_reason(self):
         response = post_json(self.client, "/api/schedule", self.payload(break_start="18:00", break_end="19:00"))
         self.assertEqual(response.status_code, 400)
+        self.assertIn("the break has to sit inside the shift", response.json()["problems"][0])
 
     def test_half_a_break_is_refused(self):
         response = post_json(self.client, "/api/schedule", self.payload(break_end=""))
@@ -433,10 +441,258 @@ class ClassificationTests(TestCase):
         self.assertTrue(refused)
 
 
+class ScanRuleTests(TestCase):
+    """The agreed scan rules, one test per rule.
+
+    Shift 09:00-17:00, break window 13:00-14:00, five minute grace.
+    """
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, _ = make_employee()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+        self.payload = services.schedule_payload(self.today)
+
+    def record(self, kind, hour, minute, day=None, **extra):
+        """A scan, carrying the hours in force that day the way a real scan does."""
+        snapshot = {
+            "shift_start": self.payload["shift_start"],
+            "shift_end": self.payload["shift_end"],
+            "break_start": self.payload["break_start"],
+            "break_end": self.payload["break_end"],
+            "grace_minutes": self.payload["grace_minutes"],
+        }
+        snapshot.update(extra)
+        return AttendanceRecord.objects.create(
+            employee=self.employee, kind=kind,
+            recorded_at=at(day or self.today, hour, minute), score=0.8, **snapshot
+        )
+
+    # Rule 1: a check-in opens thirty minutes before the shift and no earlier.
+
+    def test_a_check_in_more_than_thirty_minutes_early_is_refused(self):
+        kind, reason = services.classify_scan(None, at(self.today, 8, 29), self.payload)
+        self.assertIsNone(kind)
+        self.assertEqual(reason, "too_early")
+
+    def test_a_check_in_thirty_minutes_early_is_accepted(self):
+        kind, reason = services.classify_scan(None, at(self.today, 8, 30), self.payload)
+        self.assertEqual(kind, AttendanceRecord.CHECK_IN)
+        self.assertIsNone(reason)
+
+    def test_an_early_scan_writes_nothing_and_says_why(self):
+        match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 7, 0)), \
+             mock.patch("attendance.views.face_client.verify", return_value=match), \
+             mock.patch("attendance.views.face_client.liveness", return_value={"blink": True}):
+            data = post_json(Client(), "/api/verify", {"frames": FRAMES}).json()
+        self.assertEqual(data["reason"], "too_early")
+        self.assertEqual(data["shift_start"], "09:00")
+        self.assertEqual(data["earliest"], "08:30")
+        self.assertIn("09:00", data["message"])
+        self.assertIn("08:30", data["message"])
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_a_rest_day_never_refuses_a_scan_for_being_early(self):
+        set_schedule(self.today.weekday(), "09:00", "17:00", working_day=False)
+        kind, reason = services.classify_scan(None, at(self.today, 6, 0), services.schedule_payload(self.today))
+        self.assertEqual(kind, AttendanceRecord.CHECK_IN)
+        self.assertIsNone(reason)
+
+    # Rule 2: five minutes of grace after the shift start.
+
+    def test_five_minutes_late_is_inside_the_grace(self):
+        self.assertEqual(services.late_for(at(self.today, 9, 5), self.payload), 0)
+
+    def test_one_minute_past_the_grace_is_late(self):
+        self.assertEqual(services.late_for(at(self.today, 9, 6), self.payload), 1)
+
+    def test_lateness_is_kept_to_the_minute(self):
+        self.assertEqual(services.late_for(at(self.today, 9, 6) + dt.timedelta(seconds=30), self.payload), 1)
+
+    def test_five_minutes_is_the_default_grace(self):
+        self.assertEqual(settings.LATE_GRACE_MINUTES, 5)
+        self.assertEqual(Schedule._meta.get_field("grace_minutes").default, 5)
+        self.assertEqual(AttendanceRecord._meta.get_field("grace_minutes").default, 5)
+
+    # Rule 3: one break a day, started and ended by scans inside the break window.
+
+    def test_a_scan_outside_the_break_window_is_the_check_out(self):
+        last = self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        kind, _ = services.classify_scan(last, at(self.today, 11, 0), self.payload)
+        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
+
+    def test_the_second_scan_inside_the_window_ends_the_break(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        last = self.record(AttendanceRecord.BREAK_START, 13, 5)
+        kind, _ = services.classify_scan(last, at(self.today, 13, 40), self.payload)
+        self.assertEqual(kind, AttendanceRecord.BREAK_END)
+
+    def test_a_break_already_taken_is_not_started_again(self):
+        last = self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        kind, _ = services.classify_scan(last, at(self.today, 13, 10), self.payload, break_taken=True)
+        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
+
+    def test_a_fourth_scan_inside_the_window_is_the_check_out(self):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 0)):
+            services.record_attendance(self.employee.id, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 5)):
+            services.record_attendance(self.employee.id, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 20)):
+            services.record_attendance(self.employee.id, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 35)):
+            record, status = services.record_attendance(self.employee.id, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_OUT)
+        self.assertEqual(
+            list(AttendanceRecord.objects.order_by("recorded_at").values_list("kind", flat=True)),
+            [AttendanceRecord.CHECK_IN, AttendanceRecord.BREAK_START, AttendanceRecord.BREAK_END,
+             AttendanceRecord.CHECK_OUT],
+        )
+
+    # Rule 4: a long break is recorded as it happened and flagged for the manager.
+
+    def test_a_break_that_ran_long_is_recorded_and_flagged_with_the_difference(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        self.record(AttendanceRecord.BREAK_START, 13, 0)
+        self.record(AttendanceRecord.BREAK_END, 14, 25)
+        facts = services.day_detail(self.employee, self.today)
+        self.assertEqual(facts["break_text"], "13:00 - 14:25")
+        self.assertEqual(facts["flag"], "Break ran 25 min past the window")
+        self.assertEqual(facts["flag_minutes"], 25)
+
+    def test_a_break_nobody_ended_is_closed_at_the_window_end_and_flagged(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        self.record(AttendanceRecord.BREAK_START, 13, 0)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 15, 0)):
+            services.close_unfinished(self.today)
+        last = AttendanceRecord.objects.filter(employee=self.employee).order_by("recorded_at").last()
+        self.assertEqual(last.kind, AttendanceRecord.BREAK_END)
+        self.assertEqual(timezone.localtime(last.recorded_at).strftime("%H:%M"), "14:00")
+        self.assertEqual(last.flag, AttendanceRecord.FLAG_BREAK_NOT_ENDED)
+        self.assertIn("Break was never ended", services.day_detail(self.employee, self.today)["flag"])
+
+    # Rule 5: no rounding anywhere.
+
+    def test_the_day_is_kept_to_the_minute(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 7)
+        self.record(AttendanceRecord.CHECK_OUT, 17, 52)
+        facts = services.day_detail(self.employee, self.today)
+        self.assertEqual(facts["net_seconds"], (8 * 60 + 45) * 60)
+        self.assertEqual(facts["net"], "8h 45m")
+
+    def test_a_spare_minute_is_not_rounded_up(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        out = self.record(AttendanceRecord.CHECK_OUT, 17, 0)
+        AttendanceRecord.objects.filter(id=out.id).update(
+            recorded_at=at(self.today, 17, 0) + dt.timedelta(seconds=59)
+        )
+        self.assertEqual(services.day_detail(self.employee, self.today)["net"], "8h 00m")
+
+    # Rule 6: a check-out is accepted any time after the check-in.
+
+    def test_a_check_out_right_after_the_check_in_is_accepted(self):
+        last = self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        kind, reason = services.classify_scan(last, at(self.today, 9, 30), self.payload)
+        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
+        self.assertIsNone(reason)
+
+    def test_time_after_the_shift_end_is_overtime(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        self.record(AttendanceRecord.CHECK_OUT, 18, 30)
+        facts = services.day_detail(self.employee, self.today)
+        self.assertEqual(facts["overtime_seconds"], 90 * 60)
+        self.assertEqual(facts["overtime"], "1h 30m")
+        self.assertEqual(facts["net"], "9h 30m")
+
+    # Rule 7: a missing check-out reminds the employee and flags the day.
+
+    def test_the_reminder_waits_ten_minutes_after_the_shift_end(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 9)):
+            self.assertIsNone(services.employee_today(self.employee)["reminder"])
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 10)):
+            reminder = services.employee_today(self.employee)["reminder"]
+        self.assertIn("17:00", reminder)
+        self.assertIn("not checked out", reminder)
+
+    def test_no_reminder_once_the_day_is_checked_out(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        self.record(AttendanceRecord.CHECK_OUT, 17, 0)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 18, 0)):
+            self.assertIsNone(services.employee_today(self.employee)["reminder"])
+
+    def test_a_missing_check_out_is_flagged_on_the_dashboard(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 10)):
+            summary = services.day_summary(self.today)
+        row = next(r for r in summary["per_employee"] if r["employee_id"] == self.employee.id)
+        self.assertEqual(row["flag"], "No check-out")
+        self.assertEqual(row["flag_minutes"], 10)
+
+    def test_auto_close_is_off_by_default(self):
+        self.assertFalse(settings.AUTO_CLOSE_MISSING_CHECKOUT)
+
+    @override_settings(AUTO_CLOSE_MISSING_CHECKOUT=True)
+    def test_auto_close_ends_the_day_thirty_minutes_after_the_shift_end(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 29)):
+            services.close_unfinished(self.today)
+        self.assertFalse(AttendanceRecord.objects.filter(kind=AttendanceRecord.CHECK_OUT).exists())
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 30)):
+            services.close_unfinished(self.today)
+        closed = AttendanceRecord.objects.get(kind=AttendanceRecord.CHECK_OUT)
+        self.assertEqual(timezone.localtime(closed.recorded_at).strftime("%H:%M"), "17:30")
+        self.assertEqual(closed.flag, AttendanceRecord.FLAG_NO_CHECK_OUT)
+
+    # Rule 8: the day closes at the check-out, and a scan after midnight is a new day.
+
+    def test_a_scan_after_the_check_out_is_refused_and_writes_nothing(self):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 0)):
+            services.record_attendance(self.employee.id, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 0)):
+            services.record_attendance(self.employee.id, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 30)):
+            record, status = services.record_attendance(self.employee.id, 0.9)
+        self.assertIsNone(record)
+        self.assertEqual(status, "done")
+        self.assertEqual(AttendanceRecord.objects.count(), 2)
+
+    def test_a_scan_after_midnight_belongs_to_the_new_day(self):
+        tomorrow = self.today + dt.timedelta(days=1)
+        set_schedule(tomorrow.weekday(), "00:00", "08:00")
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 0)):
+            services.record_attendance(self.employee.id, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 0)):
+            services.record_attendance(self.employee.id, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(tomorrow, 0, 5)):
+            record, status = services.record_attendance(self.employee.id, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_IN)
+        self.assertEqual(timezone.localtime(record.recorded_at).date(), tomorrow)
+
+    # Rule 9: a break window outside the shift is refused, and the admin is told why.
+
+    def test_a_break_window_outside_the_shift_is_refused_with_a_reason(self):
+        rows = [{
+            "weekday": weekday, "working_day": True, "shift_start": "09:00", "shift_end": "17:00",
+            "break_start": "18:00", "break_end": "19:00",
+        } for weekday in range(7)]
+        problems = services.save_schedule(rows, 5)
+        self.assertTrue(problems)
+        self.assertIn("the break has to sit inside the shift", problems[0])
+        self.assertEqual(Schedule.objects.get(weekday=0).break_start, dt.time(13, 0))
+
+
 class VerifyTests(TestCase):
     def setUp(self):
         self.client = Client()
         self.today = timezone.localdate()
+        # Every scan below lands at 09:00 on a shift that started at 08:00, so the rules
+        # under test are the same at any hour of the day.
+        self.now = at(self.today, 9, 0)
+        freeze_clock(self, self.now)
+        set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0)
         self.employee, self.password = make_employee()
         self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.71}
 
@@ -484,21 +740,20 @@ class VerifyTests(TestCase):
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.json()["reason"], "face_service_down")
 
-    def test_early_arrival_is_not_late(self):
-        # The shift has to start after the moment the scan happens, and a shift cannot
-        # run past midnight, so late in the evening there is no window left to test in.
-        if timezone.localtime().hour >= 22:
-            self.skipTest("no room left today for a shift that starts after now")
-        set_schedule(self.today.weekday(), "22:00", "23:59", grace=0)
+    def test_arriving_ten_minutes_early_is_recorded_and_not_late(self):
+        set_schedule(self.today.weekday(), "09:10", "18:00", grace=0)
         self.verify(self.match)
-        self.assertFalse(AttendanceRecord.objects.get().is_late)
+        record = AttendanceRecord.objects.get()
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_IN)
+        self.assertFalse(record.is_late)
+        self.assertEqual(record.late_minutes, 0)
 
     def test_arrival_after_the_grace_window_is_late(self):
-        set_schedule(self.today.weekday(), "00:00", "08:00", grace=0)
+        set_schedule(self.today.weekday(), "08:00", "18:00", grace=0)
         self.verify(self.match)
         record = AttendanceRecord.objects.get()
         self.assertTrue(record.is_late)
-        self.assertGreater(record.late_minutes, 0)
+        self.assertEqual(record.late_minutes, 60)
 
     def test_five_scans_make_a_day_and_the_fifth_is_refused(self):
         set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0)
@@ -811,6 +1066,9 @@ class LivenessTests(TestCase):
 
     def setUp(self):
         self.client = Client()
+        self.today = timezone.localdate()
+        freeze_clock(self, at(self.today, 9, 0))
+        set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0)
         self.employee, _ = make_employee()
         self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
 
@@ -1186,6 +1444,9 @@ class BlinkWatchTests(TestCase):
 
     def setUp(self):
         self.client = Client()
+        self.today = timezone.localdate()
+        freeze_clock(self, at(self.today, 9, 0))
+        set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0)
         self.employee, _ = make_employee()
         self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
 

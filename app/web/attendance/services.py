@@ -54,7 +54,9 @@ def _fmt_time(value):
 
 
 def _duration(seconds):
-    minutes = max(0, int(round(seconds / 60.0)))
+    # Whole minutes, rounded down: a day is shown as it was to the minute and never
+    # credited with seconds nobody worked.
+    minutes = max(0, int(seconds // 60))
     hours, rest = divmod(minutes, 60)
     return f"{hours}h {rest:02d}m"
 
@@ -330,25 +332,45 @@ def _in_break_window(local_time, payload):
     return payload["break_start"] <= local_time.time() < payload["break_end"]
 
 
-def classify_scan(last, local_now, payload):
+def earliest_check_in(payload):
+    """The earliest clock time a check-in is accepted: shift start minus the allowance.
+
+    Never earlier than midnight: a shift that starts just after midnight opens at 00:00
+    rather than the evening before, so the allowance cannot cross into the previous day.
+    """
+    if not payload or not payload.get("shift_start"):
+        return None
+    midnight = dt.datetime.combine(dt.date(2000, 1, 1), dt.time.min)
+    start = dt.datetime.combine(dt.date(2000, 1, 1), payload["shift_start"])
+    return max(start - dt.timedelta(minutes=settings.CHECKIN_EARLY_MINUTES), midnight).time()
+
+
+def classify_scan(last, local_now, payload, break_taken=False):
     """What this scan means, worked out on the server.
 
-    Returns (kind, refused). Four scans make a day: check-in, break start, break end,
-    check-out. A scan after the check-out is refused and writes nothing.
+    Returns (kind, reason). kind is None when the scan is refused and reason says why:
+    "too_early" before check-in opens, "done" after the day's check-out. Four scans make
+    a day: check-in, break start, break end, check-out, and the break has to sit inside
+    the configured break window and happens once.
     """
     if last is None:
-        return AttendanceRecord.CHECK_IN, False
+        earliest = earliest_check_in(payload)
+        if payload and payload.get("working_day") and earliest is not None and local_now.time() < earliest:
+            return None, "too_early"
+        return AttendanceRecord.CHECK_IN, None
     if last.kind == AttendanceRecord.CHECK_OUT:
-        return None, True
+        return None, "done"
     if last.kind == AttendanceRecord.BREAK_START:
-        return AttendanceRecord.BREAK_END, False
+        # Ending a break is always accepted: a break that ran past the window is recorded
+        # as it really was and flagged, never quietly capped.
+        return AttendanceRecord.BREAK_END, None
     if last.kind == AttendanceRecord.BREAK_END:
-        # Four scans make a day, so coming back from a break is followed by the check-out
-        # even if the clock is still inside the break window.
-        return AttendanceRecord.CHECK_OUT, False
-    if _in_break_window(local_now, payload):
-        return AttendanceRecord.BREAK_START, False
-    return AttendanceRecord.CHECK_OUT, False
+        return AttendanceRecord.CHECK_OUT, None
+    if not break_taken and _in_break_window(local_now, payload):
+        return AttendanceRecord.BREAK_START, None
+    # A second scan inside the window after the one break of the day is the check-out,
+    # not another break.
+    return AttendanceRecord.CHECK_OUT, None
 
 
 def late_for(local_now, payload):
@@ -360,15 +382,17 @@ def late_for(local_now, payload):
     naive_now = local_now.replace(tzinfo=None)
     if naive_now <= cutoff:
         return 0
-    return max(1, int(round((naive_now - cutoff).total_seconds() / 60)))
+    # Whole minutes, rounded down like every other figure on the page; any lateness at
+    # all still counts as at least a minute.
+    return max(1, int((naive_now - cutoff).total_seconds() // 60))
 
 
 def record_attendance(employee_id, score):
     """Record a scan. Returns (record, status).
 
-    status is None, "duplicate", "inactive" or "done". Nothing is written for the last
-    three: a scan inside the cooldown keeps the previous record, and a scan after the
-    day's check-out is refused outright.
+    status is None, "duplicate", "inactive", "too_early" or "done". Nothing is written
+    for the last four: a scan inside the cooldown keeps the previous record, a scan
+    before check-in opens is refused, and a scan after the day's check-out is refused.
     """
     now = timezone.now()
     local_now = timezone.localtime(now)
@@ -388,9 +412,12 @@ def record_attendance(employee_id, score):
             age = (now - last.recorded_at).total_seconds()
             if age < settings.ATTENDANCE_COOLDOWN_SECONDS:
                 return last, "duplicate"
-        kind, refused = classify_scan(last, local_now, payload)
-        if refused:
-            return None, "done"
+        kind, reason = classify_scan(
+            last, local_now, payload,
+            break_taken=any(r.kind == AttendanceRecord.BREAK_START for r in today),
+        )
+        if reason:
+            return None, reason
         minutes = late_for(local_now, payload) if kind == AttendanceRecord.CHECK_IN else 0
         record = AttendanceRecord.objects.create(
             employee=employee,
@@ -406,6 +433,73 @@ def record_attendance(employee_id, score):
             grace_minutes=payload["grace_minutes"],
         )
     return record, None
+
+
+def _aware(day, clock):
+    """A local date and time as an aware datetime in the project's timezone."""
+    return timezone.make_aware(dt.datetime.combine(day, clock))
+
+
+def close_unfinished(day=None):
+    """End what a day leaves open: a break past its window, and a check-out nobody made.
+
+    There is no background worker in this app, so the tidying happens when a day is read.
+    A break that was never ended is closed at the break window end and flagged. A missing
+    check-out is only closed for the employee when the owner has turned
+    AUTO_CLOSE_MISSING_CHECKOUT on, because closing someone's day is their decision.
+    """
+    day = day or timezone.localdate()
+    if day > timezone.localdate():
+        return 0
+    start, end = day_bounds(day)
+    now = timezone.now()
+    changed = 0
+    by_employee = {}
+    for record in AttendanceRecord.objects.filter(
+        recorded_at__gte=start, recorded_at__lt=end
+    ).order_by("recorded_at"):
+        by_employee.setdefault(record.employee_id, []).append(record)
+    for employee_id, recs in by_employee.items():
+        break_start, break_end = _break_range(recs)
+        if break_start is not None and break_end is None and break_start.break_end:
+            window_end = _aware(day, break_start.break_end)
+            if now >= window_end:
+                AttendanceRecord.objects.create(
+                    employee_id=employee_id,
+                    kind=AttendanceRecord.BREAK_END,
+                    recorded_at=window_end,
+                    score=0.0,
+                    flag=AttendanceRecord.FLAG_BREAK_NOT_ENDED,
+                    shift_start=break_start.shift_start,
+                    shift_end=break_start.shift_end,
+                    break_start=break_start.break_start,
+                    break_end=break_start.break_end,
+                    grace_minutes=break_start.grace_minutes,
+                )
+                changed += 1
+                recs = list(AttendanceRecord.objects.filter(
+                    employee_id=employee_id, recorded_at__gte=start, recorded_at__lt=end
+                ).order_by("recorded_at"))
+        first = recs[0]
+        last = recs[-1]
+        if settings.AUTO_CLOSE_MISSING_CHECKOUT and first.shift_end and last.kind in AttendanceRecord.INSIDE_KINDS:
+            close_at = _aware(day, first.shift_end) + dt.timedelta(minutes=settings.AUTO_CLOSE_AFTER_MINUTES)
+            if now >= close_at:
+                AttendanceRecord.objects.create(
+                    employee_id=employee_id,
+                    kind=AttendanceRecord.CHECK_OUT,
+                    recorded_at=close_at,
+                    score=0.0,
+                    flag=AttendanceRecord.FLAG_NO_CHECK_OUT,
+                    flag_minutes=settings.AUTO_CLOSE_AFTER_MINUTES,
+                    shift_start=first.shift_start,
+                    shift_end=first.shift_end,
+                    break_start=first.break_start,
+                    break_end=first.break_end,
+                    grace_minutes=first.grace_minutes,
+                )
+                changed += 1
+    return changed
 
 
 # ---------- reading a day back ----------
@@ -439,6 +533,14 @@ def _after(start, end, shift_end):
     return max(0.0, (end - cut).total_seconds())
 
 
+def _shift_end_of(recs, shift_end=None):
+    """The shift end a day was measured against: the snapshot wins over the schedule."""
+    for record in recs:
+        if record.shift_end:
+            return record.shift_end
+    return shift_end
+
+
 def _overtime(recs, now, live, shift_end=None):
     """Seconds worked after the shift end, kept apart from the regular hours.
 
@@ -447,10 +549,7 @@ def _overtime(recs, now, live, shift_end=None):
     """
     # The snapshot on the records wins over the schedule in force now: an old day keeps
     # the hours it was measured against.
-    for record in recs:
-        if record.shift_end:
-            shift_end = record.shift_end
-            break
+    shift_end = _shift_end_of(recs, shift_end)
     if shift_end is None:
         return 0.0
     total = 0.0
@@ -493,7 +592,34 @@ def _day_facts(recs, now, live, shift_end=None):
         break_text = f"{_fmt(break_start.recorded_at)} - {_fmt(break_end.recorded_at)}"
     else:
         break_text = None
+    flags = []
+    flag_minutes = 0
+    for record in recs:
+        if record.flag == AttendanceRecord.FLAG_BREAK_NOT_ENDED:
+            flags.append("Break was never ended")
+        elif record.flag == AttendanceRecord.FLAG_NO_CHECK_OUT:
+            flags.append("No check-out")
+    if break_start is not None and break_end is not None and break_start.break_start and break_start.break_end:
+        window = (
+            dt.datetime.combine(dt.date(2000, 1, 1), break_start.break_end)
+            - dt.datetime.combine(dt.date(2000, 1, 1), break_start.break_start)
+        ).total_seconds()
+        over = int(((break_end.recorded_at - break_start.recorded_at).total_seconds() - window) // 60)
+        if over > 0:
+            flags.append(f"Break ran {over} min past the window")
+            flag_minutes = over
+    # A day that ran past its shift end with nobody checked out is flagged whether or not
+    # the owner let the app close it for them.
+    day_end = _shift_end_of(recs, shift_end)
+    if check_in is not None and check_out is None and day_end is not None and "No check-out" not in flags:
+        end_at = _aware(timezone.localtime(now).date(), day_end)
+        if now >= end_at:
+            flags.append("No check-out")
+            if not flag_minutes:
+                flag_minutes = int((now - end_at).total_seconds() // 60)
     return {
+        "flag": " / ".join(flags) if flags else None,
+        "flag_minutes": flag_minutes,
         "check_in": _fmt(check_in.recorded_at) if check_in else None,
         "check_out": _fmt(check_out.recorded_at) if check_out else None,
         "break_start": _fmt(break_start.recorded_at) if break_start else None,
@@ -604,6 +730,7 @@ def _activity(records, day):
 def day_summary(day=None):
     """Everything the dashboard needs for one local day, ready to serialise as JSON."""
     day = day or timezone.localdate()
+    close_unfinished(day)
     start, end = day_bounds(day)
     now = timezone.now()
     live = day == timezone.localdate()
@@ -854,6 +981,9 @@ def _day_status(facts, payload, day, today, live, leave_state=None, started_on=N
 def day_detail(employee, day, today=None):
     """One day, read from the snapshot on its records so old days keep their hours."""
     today = today or timezone.localdate()
+    # There is no background worker: a break nobody ended is closed the moment the day is
+    # read, here as well as on the dashboard.
+    close_unfinished(day)
     start, end = day_bounds(day)
     recs = list(
         AttendanceRecord.objects.filter(
@@ -1018,7 +1148,24 @@ def employee_today(employee):
         "shift": shift_label(payload),
         "break_window": break_label(payload),
         "next_step": _next_step(detail, payload),
+        "reminder": _checkout_reminder(detail, payload),
     }
+
+
+def _checkout_reminder(detail, payload):
+    """The nudge on the employee's own page when the day has a check-in and no check-out."""
+    if not payload or not payload.get("working_day") or not payload.get("shift_end"):
+        return None
+    if not detail.get("check_in") or detail.get("check_out"):
+        return None
+    now = timezone.localtime()
+    due = dt.datetime.combine(now.date(), payload["shift_end"]) + dt.timedelta(
+        minutes=settings.MISSING_CHECKOUT_REMINDER_MINUTES
+    )
+    if now.replace(tzinfo=None) < due:
+        return None
+    return (f"Your shift ended at {_fmt_time(payload['shift_end'])} and you have not checked out. "
+            "Check out before you leave so the day is complete.")
 
 
 def _next_step(detail, payload):

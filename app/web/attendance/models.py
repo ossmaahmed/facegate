@@ -46,7 +46,8 @@ class Schedule(models.Model):
     shift_end = models.TimeField()
     break_start = models.TimeField(null=True, blank=True)
     break_end = models.TimeField(null=True, blank=True)
-    grace_minutes = models.PositiveSmallIntegerField(default=0)
+    # Five minutes is the default grace before a day counts as late.
+    grace_minutes = models.PositiveSmallIntegerField(default=5)
 
     class Meta:
         db_table = "schedule"
@@ -72,6 +73,16 @@ class Schedule(models.Model):
 
 
 class AttendanceRecord(models.Model):
+    # What a manager has to look at on a day that did not follow the rules.
+    FLAG_BREAK_LONG = "break_long"
+    FLAG_BREAK_NOT_ENDED = "break_not_ended"
+    FLAG_NO_CHECK_OUT = "no_check_out"
+    FLAG_CHOICES = [
+        (FLAG_BREAK_LONG, "Break ran past the window"),
+        (FLAG_BREAK_NOT_ENDED, "Break was never ended"),
+        (FLAG_NO_CHECK_OUT, "No check-out"),
+    ]
+
     CHECK_IN = "check_in"
     CHECK_OUT = "check_out"
     BREAK_START = "break_start"
@@ -98,7 +109,14 @@ class AttendanceRecord(models.Model):
     shift_end = models.TimeField(null=True, blank=True)
     break_start = models.TimeField(null=True, blank=True)
     break_end = models.TimeField(null=True, blank=True)
-    grace_minutes = models.PositiveSmallIntegerField(default=0)
+    # Five minutes is the default grace before a day counts as late.
+    grace_minutes = models.PositiveSmallIntegerField(default=5)
+
+    # Set when the day broke one of the scan rules, so the dashboard can show it.
+    flag = models.CharField(max_length=24, blank=True, default="", choices=FLAG_CHOICES)
+    # How far past the rule the day went, in minutes: the long break's overrun, or the
+    # time a check-out nobody made was placed at.
+    flag_minutes = models.PositiveSmallIntegerField(default=0)
 
     class Meta:
         db_table = "attendance_records"

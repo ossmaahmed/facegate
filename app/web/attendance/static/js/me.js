@@ -93,6 +93,12 @@
         watchBlink(data.token);
         return;
       }
+      if (data.reason === 'too_early') {
+        say('Too early to check in', 'warn');
+        if (nextStep) nextStep.textContent = data.message || 'Check-in is not open yet.';
+        againBtn.hidden = false;
+        return;
+      }
       if (data.reason === 'inactive') {
         say('Account disabled', 'warn');
         if (nextStep) nextStep.textContent = 'This account is disabled, so nothing was recorded.';
@@ -187,6 +193,7 @@
   const todayShift = document.getElementById('today-shift');
   const todayBreak = document.getElementById('today-break');
   const todayNext = document.getElementById('today-next');
+  const todayReminder = document.getElementById('today-reminder');
 
   async function refreshToday() {
     const res = await window.FaceGate.getJSON('/api/me/today');
@@ -199,6 +206,11 @@
     if (todayShift) todayShift.textContent = data.shift;
     if (todayBreak) todayBreak.textContent = data.break_window || 'None set';
     if (todayNext && data.next_step) todayNext.textContent = data.next_step;
+    if (todayReminder) {
+      const reminder = data.reminder || '';
+      todayReminder.textContent = reminder;
+      todayReminder.hidden = !reminder;
+    }
   }
 
   setInterval(refreshToday, 10000);

@@ -26,6 +26,7 @@ from .services import (
     employee_leave_rows,
     employee_rows,
     employee_today,
+    earliest_check_in,
     leave_rows,
     month_summary,
     record_attendance,
@@ -282,6 +283,11 @@ LIVENESS_TOKEN_SALT = "facegate-liveness"
 LIVENESS_TOKEN_MAX_AGE = 120
 
 
+def _clock(value):
+    """HH:MM for a time, or an empty string when there is none."""
+    return value.strftime("%H:%M") if value else ""
+
+
 def _score_of(result):
     try:
         return float(result.get("score") or 0.0)
@@ -348,6 +354,21 @@ def _record_response(request, employee_id, score):
             "name": name,
             "message": "You are done for the day. See you tomorrow.",
         })
+    if record is None and status == "too_early":
+        payload = schedule_payload(timezone.localdate())
+        earliest = earliest_check_in(payload)
+        audit("verify_too_early", request, detail=str(employee_id))
+        return JsonResponse({
+            "match": False,
+            "reason": "too_early",
+            "name": name,
+            "shift_start": _clock(payload.get("shift_start")),
+            "earliest": _clock(earliest),
+            "message": (
+                f"Your shift starts at {_clock(payload.get('shift_start'))}. "
+                f"Check-in opens at {_clock(earliest)}, {settings.CHECKIN_EARLY_MINUTES} minutes before."
+            ),
+        })
     if record is None:
         audit("verify_inactive", request, detail=str(employee_id))
         return JsonResponse({"match": False, "reason": "inactive", "name": name})
@@ -387,6 +408,7 @@ def api_me_today(request):
     return JsonResponse({
         "shift": today["shift"],
         "break_window": today["break_window"] or "",
+        "reminder": today["reminder"] or "",
         "next_step": today["next_step"],
         "status": detail.get("status"),
         "status_kind": detail.get("status_kind"),

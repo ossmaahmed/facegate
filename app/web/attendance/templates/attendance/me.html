@@ -88,6 +88,7 @@
           </div>
 
           <div class="today-panel">
+            <div class="alert alert-warn" id="today-reminder"{% if not today.reminder %} hidden{% endif %}>{{ today.reminder }}</div>
             <div class="tp-head">
               <span class="badge badge-{{ today.detail.status_kind }}"><span class="dot"></span>{{ today.detail.status }}</span>
               {% if today.detail.check_in %}<span class="hint">since {{ today.detail.check_in }}</span>{% endif %}

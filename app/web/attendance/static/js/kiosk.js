@@ -157,6 +157,16 @@
       case 'no_blink':
         watchBlink(data.token);
         break;
+      case 'too_early':
+        scanner.setStatus('Too early to check in', 'warn');
+        hintEl.textContent = data.message || 'Check-in is not open yet.';
+        showOverlay('warn', {
+          initials: window.FaceGate.initials(data.name || ''),
+          title: 'Too early to check in',
+          line: data.message || 'Check-in is not open yet.',
+          meta: 'Nothing was recorded.',
+        });
+        break;
       case 'inactive':
         scanner.setStatus('Access disabled', 'warn');
         showOverlay('warn', {
