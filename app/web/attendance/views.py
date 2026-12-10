@@ -46,6 +46,7 @@ from .services import (
     leave_row,
     leave_rows,
     month_summary,
+    owner_week_summary,
     record_attendance,
     rename_employee,
     request_leave,
@@ -55,6 +56,7 @@ from .services import (
     schedule_payload,
     sign_in_problem,
     shift_label,
+    week_summary,
     withdraw_leave,
 )
 
@@ -113,6 +115,21 @@ def _parse_day(value):
     if day > timezone.localdate():
         return None
     return day
+
+
+def _parse_any_day(value):
+    """A YYYY-MM-DD query parameter, future allowed, or None when absent or malformed.
+
+    The week arrows have to reach a week that has not happened yet - a request he made
+    for next month sits there - so this cannot borrow _parse_day's "never after today"
+    rule. _parse_day stays as it is for the owner's day view.
+    """
+    if not value:
+        return None
+    try:
+        return dt.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _parse_month(value):
@@ -232,13 +249,27 @@ def admin_logout(request):
 @ensure_csrf_cookie
 @admin_page
 def admin_dashboard(request):
+    view = "week" if request.GET.get("view") == "week" else "day"
     day = _parse_day(request.GET.get("date"))
+    today = timezone.localdate()
+    week = None
+    if view == "week":
+        anchor = _parse_any_day(request.GET.get("week")) or day or today
+        week = owner_week_summary(anchor)
+        # Day is one click away, and it lands where the week starts: on a past week that
+        # is its Monday, on a future week it is today, because a day cannot be ahead.
+        day_link = min(dt.date.fromisoformat(week["week_start"]), today)
+    else:
+        day_link = day or today
     return render(request, "attendance/admin.html", {
+        "view": view,
+        "week": week,
+        "anchor": day_link.isoformat(),
         "summary": day_summary(day),
         "employees": employee_rows(),
         "leave_requests": leave_rows(pending_only=True),
         "leave_recent": leave_recent_rows(),
-        "today": timezone.localdate().isoformat(),
+        "today": today.isoformat(),
         "admin_username": settings.ADMIN_USERNAME,
     })
 
@@ -366,13 +397,11 @@ def api_leave_decide(request, leave_id):
 @employee_page
 def me_page(request):
     employee = current_employee(request)
-    month = _parse_month(request.GET.get("month"))
-    day = _parse_day(request.GET.get("day"))
-    if day is not None and month is None:
-        # Searching a day shows the month that day belongs to.
-        month = (day.year, day.month)
-    year, month_number = month if month else (None, None)
-    summary = month_summary(employee, year, month_number, searched_day=day)
+    day = _parse_any_day(request.GET.get("day"))
+    week = _parse_any_day(request.GET.get("week"))
+    # A picked day wins over a week: it is the more specific request.
+    summary = week_summary(employee, anchor=day or week or timezone.localdate(),
+                           picked_day=day)
     return render(request, "attendance/me.html", {
         "employee": employee,
         "summary": summary,

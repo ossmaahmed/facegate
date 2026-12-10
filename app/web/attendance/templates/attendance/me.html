@@ -38,21 +38,10 @@
       <div>
         <div class="page-title">My attendance</div>
         <div class="page-sub">
-          {{ summary.month_label }} <span aria-hidden="true">&middot;</span> <span id="today-line">Your shift {{ today.shift }}{% if today.break_window %}, break {{ today.break_window }}{% endif %}</span>
+          {{ summary.short_label }} <span aria-hidden="true">&middot;</span> <span id="today-line">Your shift {{ today.shift }}{% if today.break_window %}, break {{ today.break_window }}{% endif %}</span>
         </div>
       </div>
       <div class="spacer"></div>
-      {% if summary.can_go_back %}
-      <a class="icon-btn" href="/me?month={{ summary.prev }}" aria-label="Previous month"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></a>
-      {% else %}
-      <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span>
-      {% endif %}
-      <span class="month-pill">{{ summary.month_label }}</span>
-      {% if summary.can_go_forward %}
-      <a class="icon-btn" href="/me?month={{ summary.next }}" aria-label="Next month"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
-      {% else %}
-      <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
-      {% endif %}
       <form method="post" action="/logout" class="inline">{% csrf_token %}
         <button class="btn btn-2" type="submit"><svg viewBox="0 0 24 24"><path d="M15 12H3M7 8l-4 4 4 4"/><path d="M11 4h8a2 2 0 012 2v12a2 2 0 01-2 2h-8"/></svg>Sign out</button>
       </form>
@@ -148,66 +137,7 @@
         </div>
       </section>
 
-      <section class="card full">
-        <div class="card-head">
-          <div>
-            <div class="card-title">{{ summary.month_label }}</div>
-            <div class="card-sub">Your days this month <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.worked }}</b> worked <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.late }}</b> late <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.absent }}</b> absent <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.leave }}</b> on leave <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.net }}</b> net <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.overtime }}</b> overtime</div>
-          </div>
-          <div class="spacer"></div>
-          <form class="day-search" method="get" action="/me">
-            <input type="date" name="day" value="{{ summary.searched.date }}" max="{{ today_iso }}" aria-label="Find a day">
-            <button class="btn btn-2 btn-sm" type="submit">Show day</button>
-          </form>
-        </div>
-
-        {% if summary.searched %}
-        <div class="day-detail">
-          <div class="dd-head">
-            <span class="dd-date">{{ summary.searched.label }}</span>
-            <span class="badge badge-{{ summary.searched.status_kind }}"><span class="dot"></span>{{ summary.searched.status }}</span>
-            <div class="spacer"></div>
-            <span class="hint">Measured against {{ summary.searched.measured_against }}</span>
-          </div>
-          <div class="dd-facts">
-            <div><span class="k">Arrived</span><span class="v">{{ summary.searched.check_in|default:"—" }}</span></div>
-            <div><span class="k">Break</span><span class="v">{{ summary.searched.break_text|default:"—" }}</span></div>
-            <div><span class="k">Left</span><span class="v">{{ summary.searched.check_out|default:"—" }}</span></div>
-            <div><span class="k">Hours</span><span class="v">{{ summary.searched.net|default:"—" }}</span></div>
-            <div><span class="k">Overtime</span><span class="v">{{ summary.searched.overtime|default:"—" }}</span></div>
-          </div>
-        </div>
-        {% endif %}
-
-        <div class="table-wrap">
-          <table class="table tight">
-            <thead>
-              <tr><th>Date</th><th>Shift</th><th>Check-in</th><th>Break</th><th>Check-out</th><th>Status</th><th class="right">Net hours</th><th class="right">Overtime</th></tr>
-            </thead>
-            <tbody>
-              {% for day in summary.days %}
-              <tr{% if day.is_searched %} class="is-searched"{% endif %}>
-                <td><span class="who-name">{{ day.short }}</span></td>
-                <td class="mono t">{% if day.shift == "Rest day" %}Rest day{% else %}{{ day.shift }}{% endif %}</td>
-                <td class="mono t">{{ day.check_in|default:"—" }}</td>
-                <td class="break-cell">{{ day.break_text|default:"—" }}</td>
-                <td class="mono t">{{ day.check_out|default:"—" }}</td>
-                <td><span class="badge badge-{{ day.status_kind }}"><span class="dot"></span>{{ day.status }}</span></td>
-                <td class="mono t right">{{ day.net|default:"—" }}</td>
-                <td class="mono t right">{{ day.overtime|default:"—" }}</td>
-              </tr>
-              {% empty %}
-              <tr><td colspan="8" class="empty">Nothing recorded in this month.</td></tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-        <div class="table-foot">
-          <span>Late is measured from your shift start plus the grace. A day with no break scan counts in full.</span>
-          <div class="spacer"></div>
-          <span>Rest days are set by your admin and never count as absent.</span>
-        </div>
-      </section>
+      {% include "attendance/_week.html" %}
 
     </div>
   </div>

@@ -1,0 +1,68 @@
+{# The owner's week: people down, days across, one badge per cell. #}
+<section class="card full">
+  <div class="card-head">
+    <div>
+      <div class="card-title">Log for the week</div>
+      <div class="card-sub">{{ week.totals.employees }} employee{{ week.totals.employees|pluralize }} <span aria-hidden="true">&middot;</span> <b>{{ week.totals.late }}</b> late <span aria-hidden="true">&middot;</span> <b>{{ week.totals.absent }}</b> absent <span aria-hidden="true">&middot;</span> <b>{{ week.totals.on_leave }}</b> on leave <span aria-hidden="true">&middot;</span> <b>{{ week.totals.requested }}</b> request{{ week.totals.requested|pluralize }} waiting <span aria-hidden="true">&middot;</span> <b>{{ week.totals.net }}</b> net</div>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="wgrid">
+      <colgroup><col style="width:196px">{% for d in week.days %}<col>{% endfor %}<col style="width:104px"></colgroup>
+      <thead>
+        <tr>
+          <th class="who">Employee</th>
+          {% for d in week.days %}
+          <th{% if d.is_rest %} class="rest"{% endif %}>{{ d.dow }}<span class="d">{{ d.day_number }}</span></th>
+          {% endfor %}
+          <th>Week</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in week.people %}
+        <tr>
+          <td class="who">
+            <div class="who-in">
+              <span class="avatar">{{ p.initials }}</span>
+              <div>
+                <div class="n">{{ p.name }}</div>
+                <div class="u">{{ p.username|default:"no username" }}</div>
+              </div>
+            </div>
+          </td>
+          {% for c in p.cells %}
+          <td class="{% if c.rest %}rest {% endif %}{% if not c.status %}dash{% endif %}">
+            {% if c.status %}
+            <a href="/admin?date={{ c.iso }}" title="Open {{ c.short }}">
+              <span class="badge badge-{{ c.kind }}"><span class="dot"></span>{{ c.status }}</span>
+              {% if c.net %}<span class="h">{{ c.net }}</span>{% endif %}
+            </a>
+            {% else %}&mdash;{% endif %}
+          </td>
+          {% endfor %}
+          <td class="total">
+            {% if p.week_net %}{{ p.week_net }}{% else %}&mdash;{% endif %}
+            {% if p.late_days or p.absent_days %}<span class="f">{% if p.late_days %}{{ p.late_days }} late{% endif %}{% if p.late_days and p.absent_days %} <span aria-hidden="true">&middot;</span> {% endif %}{% if p.absent_days %}{{ p.absent_days }} absent{% endif %}</span>{% endif %}
+          </td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="9" class="empty">No employees yet. <a href="/enroll">Add the first one</a>.</td></tr>
+        {% endfor %}
+      </tbody>
+      <tfoot>
+        <tr>
+          <td class="who">In that day</td>
+          {% for d in week.days %}
+          <td>{{ d.present }}<span class="h">{% if d.net %}{{ d.net }}{% else %}&mdash;{% endif %}</span></td>
+          {% endfor %}
+          <td class="mono">{{ week.totals.net }}</td>
+        </tr>
+      </tfoot>
+    </table>
+  </div>
+  <div class="table-foot">
+    <span>Rest days come from the schedule. A day with no scan and no approved leave counts as absent.</span>
+    <div class="spacer"></div>
+    <span>Click a day to open it.</span>
+  </div>
+</section>

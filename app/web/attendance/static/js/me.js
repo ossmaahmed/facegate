@@ -1,4 +1,18 @@
 /* My attendance: scan from this device, then stop and offer Scan again. */
+
+/* The week's date box: picking a day loads that day's week. The hidden submit button in
+   the form still does the job when JavaScript is off. */
+(function () {
+  const jump = document.getElementById('week-jump');
+  if (!jump) return;
+  jump.addEventListener('change', (event) => {
+    const form = event.target.form;
+    if (!form) return;
+    if (form.requestSubmit) form.requestSubmit();
+    else form.submit();
+  });
+})();
+
 (function () {
   const { postJSON } = window.FaceGate;
   const statusEl = document.getElementById('camera-status');

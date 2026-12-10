@@ -62,7 +62,8 @@
     // The day has not reached check-in yet: nobody is absent before their shift starts.
     if (row.waiting) return '<span class="badge badge-muted"><span class="dot"></span>Not started</span>';
     if (row.rest_day) return '<span class="badge badge-muted"><span class="dot"></span>Rest day</span>';
-    return '<span class="badge badge-warn"><span class="dot"></span>Absent</span>';
+    // Absent is red here too, so the day table and the week grid say the same thing.
+    return '<span class="badge badge-danger"><span class="dot"></span>Absent</span>';
   }
 
   function cell(value) {
@@ -256,6 +257,9 @@
   }
 
   async function refresh() {
+    // Week mode renders no day table and no date box, and does not poll: the week card
+    // never claims to be live, so there is nothing here to repaint.
+    if (!logBody || !dateInput) return;
     try {
       const res = await getJSON('/api/admin/summary?date=' + encodeURIComponent(day));
       if (res.status === 401) { window.location = '/admin/login?next=/admin'; return; }

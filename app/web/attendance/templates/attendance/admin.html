@@ -12,11 +12,32 @@
       <div>
         <div class="page-title">Dashboard</div>
         <div class="page-sub">
-          {{ summary.date_label }}
-          <span aria-hidden="true">&middot;</span> Work starts {{ summary.work_start }}{% if summary.grace_minutes %} <span aria-hidden="true">&middot;</span> {{ summary.grace_minutes }} min grace{% endif %}
+          {% if view == 'week' %}{{ week.label }}
+          {% else %}{{ summary.date_label }}
+          <span aria-hidden="true">&middot;</span> Work starts {{ summary.work_start }}{% if summary.grace_minutes %} <span aria-hidden="true">&middot;</span> {{ summary.grace_minutes }} min grace{% endif %}{% endif %}
         </div>
       </div>
       <div class="spacer"></div>
+      <div class="seg">
+        <a class="{% if view == 'day' %}on{% endif %}" href="/admin?date={{ anchor }}">Day</a>
+        <a class="{% if view == 'week' %}on{% endif %}" href="/admin?view=week&week={{ week.week_start|default:anchor }}">Week</a>
+      </div>
+      {% if view == 'week' %}
+      <div class="week-nav">
+        {% if week.can_go_back %}
+        <a class="icon-btn" href="/admin?view=week&week={{ week.prev }}" aria-label="Previous week"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></a>
+        {% else %}
+        <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span>
+        {% endif %}
+        <span class="week-pill">{{ week.short_label }} <span class="yr">{{ week.year }}</span></span>
+        {% if week.can_go_forward %}
+        <a class="icon-btn" href="/admin?view=week&week={{ week.next }}" aria-label="Next week"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
+        {% else %}
+        <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
+        {% endif %}
+      </div>
+      {% if not week.is_current_week %}<a class="btn btn-2 btn-sm" href="/admin?view=week">Today</a>{% endif %}
+      {% else %}
       <form class="date-form" method="get" action="/admin">
         <label class="date-pill">
           <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>
@@ -24,10 +45,12 @@
         </label>
         {% if not summary.is_today %}<a class="btn btn-2 btn-sm" href="/admin">Today</a>{% endif %}
       </form>
+      {% endif %}
       <a class="btn" href="/enroll"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add employee</a>
     </header>
 
     <div class="content">
+      {% if view == 'day' %}
 
       <section class="full stats" id="stats">
         <div class="card stat">
@@ -87,7 +110,7 @@
                     {% elif r.records %}<span class="badge badge-out"><span class="dot"></span>Out</span>
                     {% elif r.waiting %}<span class="badge badge-muted"><span class="dot"></span>Not started</span>
                     {% elif r.rest_day %}<span class="badge badge-muted"><span class="dot"></span>Rest day</span>
-                    {% else %}<span class="badge badge-warn"><span class="dot"></span>Absent</span>{% endif %}
+                    {% else %}<span class="badge badge-danger"><span class="dot"></span>Absent</span>{% endif %}
                   </td>
                   <td class="mono t">{{ r.check_in|default:"—" }}</td>
                   <td class="break-cell">{{ r.break_text|default:"—" }}</td>
@@ -108,6 +131,9 @@
           </div>
         </section>
       </div>
+      {% else %}
+      {% include "attendance/_owner_week.html" %}
+      {% endif %}
 
       <div class="col">
         <section class="card">

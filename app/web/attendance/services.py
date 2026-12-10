@@ -1296,3 +1296,391 @@ def schedule_edit_rows():
             "net": _duration(row.net_minutes() * 60),
         })
     return rows
+
+
+# ---------- the week ----------
+
+def _week_start(day):
+    """The Monday of the week a date sits in."""
+    return day - dt.timedelta(days=day.weekday())
+
+
+def _week_bounds(day):
+    start = _week_start(day)
+    return start, start + dt.timedelta(days=6)
+
+
+def _week_short_label(start, end):
+    if start.month == end.month:
+        return f"{start.day} - {end.day} {SHORT_MONTHS[end.month - 1]}"
+    return (
+        f"{start.day} {SHORT_MONTHS[start.month - 1]} - "
+        f"{end.day} {SHORT_MONTHS[end.month - 1]}"
+    )
+
+
+def _week_label(start, end):
+    if start.month == end.month:
+        return (
+            f"{SHORT_WEEKDAYS[start.weekday()]} {start.day} - "
+            f"{SHORT_WEEKDAYS[end.weekday()]} {end.day} {MONTHS[end.month - 1]} {end.year}"
+        )
+    return (
+        f"{SHORT_WEEKDAYS[start.weekday()]} {start.day} {SHORT_MONTHS[start.month - 1]} - "
+        f"{SHORT_WEEKDAYS[end.weekday()]} {end.day} {SHORT_MONTHS[end.month - 1]} {end.year}"
+    )
+
+
+def _week_navigation(start, end, today, can_go_back, forward_limit):
+    return {
+        "week_start": start.isoformat(),
+        "week_end": end.isoformat(),
+        "prev": (start - dt.timedelta(days=7)).isoformat(),
+        "next": (start + dt.timedelta(days=7)).isoformat(),
+        "short_label": _week_short_label(start, end),
+        "label": _week_label(start, end),
+        "year": str(end.year),
+        "is_current_week": start == _week_start(today),
+        "can_go_back": bool(can_go_back),
+        "can_go_forward": start < forward_limit,
+    }
+
+
+def _week_forward_limit(employee=None):
+    """The furthest Monday the forward arrow may reach.
+
+    Forward has to reach a request the employee made for a future week, or the thing he
+    is waiting on cannot be seen; and it must not run into weeks that are empty by
+    construction.
+    """
+    today = timezone.localdate()
+    limit = _week_start(today)
+    rows = LeaveRequest.objects.filter(
+        status__in=[LeaveRequest.APPROVED, LeaveRequest.PENDING]
+    )
+    if employee is not None:
+        rows = rows.filter(employee=employee)
+    furthest = rows.order_by("-day").first()
+    if furthest is not None:
+        limit = max(limit, _week_start(furthest.day))
+    return limit
+
+
+def _live_leave(rows):
+    """{day: state} and {day: note} for the requests the week is allowed to show."""
+    states, notes = {}, {}
+    for row in rows:
+        if row.status == LeaveRequest.APPROVED:
+            states[row.day] = LeaveRequest.APPROVED
+        elif row.status == LeaveRequest.PENDING and row.day not in states:
+            states[row.day] = LeaveRequest.PENDING
+        else:
+            continue
+        notes[row.day] = row.note or ""
+    return states, notes
+
+
+def _leave_label(state, note):
+    if not state:
+        return ""
+    word = "approved" if state == LeaveRequest.APPROVED else "waiting for approval"
+    return f"{note} · {word}" if note else word
+
+
+def _day_payload(day, recs):
+    """The hours that day actually ran on: the record's own snapshot when there is one.
+
+    An old day keeps the shift it was worked on, never the schedule as it stands now.
+    Whether the day was a working day still comes from the schedule.
+    """
+    payload = schedule_payload(day)
+    if not recs:
+        return payload
+    first = recs[0]
+    grace = first.grace_minutes if first.grace_minutes is not None else payload["grace_minutes"]
+    return {
+        "weekday": payload["weekday"],
+        "working_day": payload["working_day"],
+        "shift_start": first.shift_start or payload["shift_start"],
+        "shift_end": first.shift_end or payload["shift_end"],
+        "break_start": first.break_start or payload["break_start"],
+        "break_end": first.break_end or payload["break_end"],
+        "grace_minutes": grace,
+    }
+
+
+# The status words come from _day_status, with its own kind names; these are the badge
+# tones app.css actually has. A waiting request gets the blue one of its own.
+_WEEK_BADGE = {
+    "rest": "muted",
+    "muted": "muted",
+    "leave": "leave",
+    "absent": "danger",
+    "late": "warn",
+    "info": "info",
+    "ok": "ok",
+    "warn": "warn",
+    "out": "out",
+}
+
+
+def week_summary(employee, anchor=None, picked_day=None):
+    """Seven days, Monday first: the employee's own week.
+
+    The month table's statuses are reused as they are, so a day reads the same word here
+    as it did there; nothing about how a day is classified changes.
+    """
+    today = timezone.localdate()
+    start, end = _week_bounds(anchor or today)
+    # A week past the forward limit is clamped, not shown empty: the arrow stops there,
+    # and a typed date should land on the furthest week that has something to see.
+    limit = _week_forward_limit(employee)
+    if start > limit:
+        start, end = _week_bounds(limit)
+    for offset in range(7):
+        close_unfinished(start + dt.timedelta(days=offset))
+    first_bound, _ = day_bounds(start)
+    _, last_bound = day_bounds(end)
+
+    records = list(
+        AttendanceRecord.objects.filter(
+            employee=employee, recorded_at__gte=first_bound, recorded_at__lt=last_bound
+        ).order_by("recorded_at")
+    )
+    by_day = {}
+    for record in records:
+        by_day.setdefault(timezone.localtime(record.recorded_at).date(), []).append(record)
+
+    states, notes = _live_leave(
+        LeaveRequest.objects.filter(employee=employee, day__gte=start, day__lte=end)
+    )
+
+    started_on = _started_on(employee)
+    local_now = timezone.localtime()
+    now = timezone.now()
+    rows = []
+    totals = {"worked": 0, "late": 0, "absent": 0, "leave": 0, "rest": 0,
+              "net_seconds": 0, "overtime_seconds": 0}
+    for offset in range(7):
+        day = start + dt.timedelta(days=offset)
+        day_recs = by_day.get(day, [])
+        payload = _day_payload(day, day_recs)
+        facts = _day_facts(day_recs, now, day == today, payload.get("shift_end"))
+        leave_state = states.get(day)
+        label, kind = _day_status(facts, payload, day, today, day == today, leave_state,
+                                  started_on=started_on)
+        badge = "pending" if label == "Leave requested" else _WEEK_BADGE.get(kind, "muted")
+        is_rest = not payload["working_day"]
+        if day_recs:
+            totals["worked"] += 1
+        if facts["late_minutes"] > 0:
+            totals["late"] += 1
+        if label == "Absent":
+            totals["absent"] += 1
+        if leave_state == LeaveRequest.APPROVED and not day_recs:
+            totals["leave"] += 1
+        if is_rest:
+            totals["rest"] += 1
+        totals["net_seconds"] += facts["net_seconds"]
+        totals["overtime_seconds"] += facts["overtime_seconds"]
+        rows.append({
+            "date": day.isoformat(),
+            "iso": day.isoformat(),
+            "dow": SHORT_WEEKDAYS[day.weekday()],
+            "day_number": day.day,
+            "short": short_date_label(day),
+            "shift": shift_label(payload),
+            "break_window": break_label(payload),
+            "status": label,
+            "status_kind": kind,
+            "badge": badge,
+            "is_today": day == today,
+            "is_future": day > today,
+            "is_rest": is_rest,
+            "is_picked": bool(picked_day and picked_day == day),
+            "leave": leave_state,
+            "leave_note": notes.get(day, ""),
+            "leave_label": _leave_label(leave_state, notes.get(day, "")),
+            **facts,
+        })
+
+    first_record = AttendanceRecord.objects.filter(employee=employee).order_by("recorded_at").first()
+    first_recorded_day = (
+        timezone.localtime(first_record.recorded_at).date() if first_record else None
+    )
+    can_go_back = bool(first_recorded_day and _week_start(first_recorded_day) < start)
+    navigation = _week_navigation(start, end, today, can_go_back, limit)
+    navigation["picked_iso"] = (
+        picked_day.isoformat() if picked_day and start <= picked_day <= end else ""
+    )
+    return {
+        **navigation,
+        "days": rows,
+        "totals": {
+            "worked": totals["worked"],
+            "late": totals["late"],
+            "absent": totals["absent"],
+            "leave": totals["leave"],
+            "rest": totals["rest"],
+            "net": _duration(totals["net_seconds"]),
+            "overtime": _duration(totals["overtime_seconds"]),
+        },
+    }
+
+
+def _owner_status(facts, payload, day, today, live, leave_state, started_on, active):
+    """(word, tone) for one person's day in the owner's week.
+
+    The precedence is the one the day table uses, with two differences the grid needs:
+    a future day is empty rather than "Not yet", and a deactivated person with no scans
+    shows nothing at all.
+    """
+    records = facts["records"]
+    if not active and records == 0:
+        return "", None
+    if not payload["working_day"]:
+        return "Rest", "muted"
+    if records == 0 and started_on is not None and day < started_on:
+        return "Not started", "muted"
+    if records == 0 and leave_state == LeaveRequest.APPROVED:
+        return "On leave", "leave"
+    if records == 0 and leave_state == LeaveRequest.PENDING:
+        return "Requested", "pending"
+    if records == 0 and day > today:
+        return "", None
+    if records == 0 and day == today and _before_check_in(payload, timezone.localtime()):
+        return "Not started", "muted"
+    if records == 0:
+        return "Absent", "danger"
+    if facts["late_minutes"] > 0:
+        return f"Late {facts['late_minutes']}m", "warn"
+    if facts["on_break"]:
+        return "On break", "info"
+    if facts["inside"] and live:
+        return "In", "ok"
+    if facts["inside"]:
+        return "No check-out", "warn"
+    if facts["check_out"]:
+        return "Out", "out"
+    return "No check-out", "warn"
+
+
+def owner_week_summary(anchor=None):
+    """The same seven days for everybody: people down, days across."""
+    today = timezone.localdate()
+    start, end = _week_bounds(anchor or today)
+    for offset in range(7):
+        close_unfinished(start + dt.timedelta(days=offset))
+    first_bound, _ = day_bounds(start)
+    _, last_bound = day_bounds(end)
+    now = timezone.now()
+
+    records = list(
+        AttendanceRecord.objects.filter(
+            recorded_at__gte=first_bound, recorded_at__lt=last_bound
+        ).order_by("recorded_at")
+    )
+    by_person = {}
+    for record in records:
+        day = timezone.localtime(record.recorded_at).date()
+        by_person.setdefault(record.employee_id, {}).setdefault(day, []).append(record)
+
+    states = {}
+    for row in LeaveRequest.objects.filter(day__gte=start, day__lte=end):
+        if row.status in (LeaveRequest.APPROVED, LeaveRequest.PENDING):
+            states[(row.employee_id, row.day)] = row.status
+
+    employees = list(Employee.objects.filter(deleted_at__isnull=True).order_by("-active", "name"))
+    started = {emp.id: _started_on(emp) for emp in employees}
+
+    days = []
+    for offset in range(7):
+        day = start + dt.timedelta(days=offset)
+        days.append({
+            "iso": day.isoformat(),
+            "dow": SHORT_WEEKDAYS[day.weekday()],
+            "day_number": day.day,
+            "short": short_date_label(day),
+            "is_today": day == today,
+            "is_rest": not schedule_payload(day)["working_day"],
+            "present": 0, "late": 0, "absent": 0, "on_leave": 0, "requested": 0,
+            "net": None, "net_seconds": 0,
+        })
+
+    people = []
+    totals = {"late": 0, "absent": 0, "on_leave": 0, "requested": 0, "net_seconds": 0}
+    for emp in employees:
+        recs_by_day = by_person.get(emp.id, {})
+        if not emp.active and not recs_by_day:
+            continue  # a deactivated person with nothing that week: no row
+        cells = []
+        week_seconds = 0
+        late_days = 0
+        absent_days = 0
+        for index, day in enumerate(start + dt.timedelta(days=offset) for offset in range(7)):
+            day_recs = recs_by_day.get(day, [])
+            payload = _day_payload(day, day_recs)
+            facts = _day_facts(day_recs, now, day == today, payload.get("shift_end"))
+            label, kind = _owner_status(facts, payload, day, today, day == today,
+                                        states.get((emp.id, day)), started.get(emp.id),
+                                        emp.active)
+            # The day's own date rides along with the cell so the template can link it
+            # without zipping two lists.
+            cells.append({"status": label, "kind": kind, "net": facts["net"],
+                          "net_seconds": facts["net_seconds"], "iso": day.isoformat(),
+                          "short": short_date_label(day), "rest": not payload["working_day"]})
+            week_seconds += facts["net_seconds"]
+            column = days[index]
+            column["net_seconds"] += facts["net_seconds"]
+            if day_recs:
+                column["present"] += 1
+            if facts["late_minutes"] > 0:
+                column["late"] += 1
+                totals["late"] += 1
+                late_days += 1
+            if label == "Absent":
+                column["absent"] += 1
+                totals["absent"] += 1
+                absent_days += 1
+            if label == "On leave":
+                column["on_leave"] += 1
+                totals["on_leave"] += 1
+            if label == "Requested":
+                column["requested"] += 1
+                totals["requested"] += 1
+        people.append({
+            "employee_id": emp.id,
+            "name": emp.name,
+            "initials": _initials(emp.name),
+            "hue": _hue(emp.name),
+            "username": emp.username or "",
+            "active": emp.active,
+            "cells": cells,
+            "week_net": _duration(week_seconds),
+            "week_net_seconds": week_seconds,
+            "late_days": late_days,
+            "absent_days": absent_days,
+        })
+        totals["net_seconds"] += week_seconds
+
+    for column in days:
+        column["net"] = _duration(column["net_seconds"]) if column["net_seconds"] else None
+
+    first_record = AttendanceRecord.objects.order_by("recorded_at").first()
+    earliest = timezone.localtime(first_record.recorded_at).date() if first_record else None
+    can_go_back = bool(earliest and _week_start(earliest) < start)
+    navigation = _week_navigation(start, end, today, can_go_back, _week_forward_limit())
+    return {
+        **navigation,
+        "days": days,
+        "people": people,
+        "totals": {
+            "employees": len(people),
+            "late": totals["late"],
+            "absent": totals["absent"],
+            "on_leave": totals["on_leave"],
+            "requested": totals["requested"],
+            "net": _duration(totals["net_seconds"]),
+            "net_seconds": totals["net_seconds"],
+        },
+    }

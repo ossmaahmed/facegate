@@ -945,19 +945,20 @@ class MyAttendanceTests(TestCase):
         response = self.client.get("/me?day=" + yesterday.isoformat())
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "08:00 - 16:00")
-        self.assertContains(response, "is-searched")
+        # Jumping to a day marks it in the week.
+        self.assertContains(response, "is-picked")
+        self.assertContains(response, "You jumped here")
 
-    def test_the_month_pages_back_to_the_first_recorded_day(self):
+    def test_the_week_pages_back_to_the_first_recorded_day(self):
         first = (self.today.replace(day=1) - dt.timedelta(days=40)).replace(day=5)
         AttendanceRecord.objects.create(employee=self.sara, kind="check_in",
                                         recorded_at=at(first, 9, 0), score=0.8)
-        summary = services.month_summary(self.sara)
+        summary = services.week_summary(self.sara)
         self.assertTrue(summary["can_go_back"])
-        self.assertEqual(summary["first_recorded_day"], first.isoformat())
-        older = self.client.get("/me?month=" + summary["prev"])
+        older = self.client.get("/me?week=" + summary["prev"])
         self.assertEqual(older.status_code, 200)
-        # The month before the first recorded day cannot be reached.
-        before = services.month_summary(self.sara, first.year, first.month)
+        # The week before the first recorded day cannot be reached.
+        before = services.week_summary(self.sara, anchor=first - dt.timedelta(days=7))
         self.assertFalse(before["can_go_back"])
 
     def test_a_first_month_has_no_back_arrow(self):
@@ -967,10 +968,11 @@ class MyAttendanceTests(TestCase):
         self.assertFalse(summary["can_go_back"])
         self.assertContains(self.client.get("/me"), "icon-btn disabled")
 
-    def test_a_garbage_month_falls_back_to_this_month(self):
-        response = self.client.get("/me?month=not-a-month")
+    def test_a_garbage_week_falls_back_to_this_week(self):
+        response = self.client.get("/me?week=not-a-date")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(services.month_summary(self.sara)["month"], self.today.month)
+        self.assertEqual(services.week_summary(self.sara)["week_start"],
+                         services._week_start(self.today).isoformat())
 
     def test_a_rest_day_says_so_and_is_not_absent(self):
         set_schedule(self.today.weekday(), "09:00", "17:00", working_day=False)
@@ -2191,3 +2193,246 @@ class FacePhotoTests(TestCase):
         page = self.client.get("/admin").content.decode()
         self.assertIn('class="avatar-img"', page)
         self.assertIn(self.photo_url(), page)
+
+
+# ---------- the week ----------
+
+def punch(employee, day, hour, minute, kind="check_in", late=0):
+    """One scan on a day, at the hour the test chose."""
+    return AttendanceRecord.objects.create(employee=employee, kind=kind,
+                                           recorded_at=at(day, hour, minute), score=0.9,
+                                           late_minutes=late)
+
+
+def backdate(employee, day):
+    """The account existed before the week, so no day reads "Not yet started"."""
+    Employee.objects.filter(id=employee.id).update(created_at=at(day, 8, 0))
+    employee.refresh_from_db()
+    return employee
+
+
+class WeekSummaryTests(TestCase):
+    """The employee's week: seven days, the month table's words, one badge a day."""
+
+    def setUp(self):
+        self.today = dt.date(2026, 12, 10)          # a Thursday
+        freeze_clock(self, at(self.today, 10, 0))
+        for weekday in range(7):
+            set_schedule(weekday, "09:00", "17:00")
+        self.sara, _ = make_employee("Sara Hassan")
+        backdate(self.sara, dt.date(2026, 12, 1))
+
+    def test_the_week_is_seven_days_starting_on_monday(self):
+        summary = services.week_summary(self.sara)
+        self.assertEqual(len(summary["days"]), 7)
+        self.assertEqual(dt.date.fromisoformat(summary["week_start"]).weekday(), 0)
+        self.assertEqual(summary["week_start"], "2026-12-07")
+        self.assertEqual(summary["week_end"], "2026-12-13")
+        self.assertEqual([d["dow"] for d in summary["days"]],
+                         ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"])
+        self.assertEqual([d["day_number"] for d in summary["days"]],
+                         [7, 8, 9, 10, 11, 12, 13])
+
+    def test_a_non_working_weekday_is_a_rest_day(self):
+        set_schedule(4, "09:00", "17:00", working_day=False)
+        row = services.week_summary(self.sara)["days"][4]     # Friday
+        self.assertTrue(row["is_rest"])
+        self.assertEqual(row["shift"], "Rest day")
+        self.assertEqual(row["status"], "Rest day")
+
+    def test_a_day_still_ahead_is_not_yet_not_absent(self):
+        row = services.week_summary(self.sara)["days"][6]     # Sunday 13
+        self.assertTrue(row["is_future"])
+        self.assertEqual(row["status"], "Not yet")
+
+    def test_an_approved_leave_reads_on_leave_with_its_note(self):
+        LeaveRequest.objects.create(employee=self.sara, day=dt.date(2026, 12, 14),
+                                    status=LeaveRequest.APPROVED, note="Dentist")
+        row = services.week_summary(self.sara, anchor=dt.date(2026, 12, 14))["days"][0]
+        self.assertEqual(row["status"], "On leave")
+        self.assertEqual(row["leave"], LeaveRequest.APPROVED)
+        self.assertEqual(row["leave_label"], "Dentist \u00b7 approved")
+
+    def test_a_waiting_request_reads_leave_requested(self):
+        LeaveRequest.objects.create(employee=self.sara, day=dt.date(2026, 12, 14),
+                                    status=LeaveRequest.PENDING, note="Family")
+        row = services.week_summary(self.sara, anchor=dt.date(2026, 12, 14))["days"][0]
+        self.assertEqual(row["status"], "Leave requested")
+        self.assertEqual(row["leave"], LeaveRequest.PENDING)
+        self.assertEqual(row["badge"], "pending")
+        self.assertEqual(row["leave_label"], "Family \u00b7 waiting for approval")
+
+    def test_a_withdrawn_request_leaves_the_day_as_it_was(self):
+        day = dt.date(2026, 12, 14)
+        plain = services.week_summary(self.sara, anchor=day)["days"][0]
+        LeaveRequest.objects.create(employee=self.sara, day=day,
+                                    status=LeaveRequest.WITHDRAWN, note="Changed my mind")
+        after = services.week_summary(self.sara, anchor=day)["days"][0]
+        self.assertEqual(after["status"], plain["status"])
+        self.assertIsNone(after["leave"])
+        self.assertEqual(after["leave_label"], "")
+
+    def test_the_forward_arrow_stops_at_the_last_week_something_is_booked_in(self):
+        self.assertFalse(services.week_summary(self.sara)["can_go_forward"])
+        LeaveRequest.objects.create(employee=self.sara, day=dt.date(2026, 12, 28),
+                                    status=LeaveRequest.PENDING, note="Travel")
+        self.assertTrue(services.week_summary(self.sara)["can_go_forward"])
+        booked = services.week_summary(self.sara, anchor=dt.date(2026, 12, 28))
+        self.assertFalse(booked["can_go_forward"])
+        # A week past the limit is clamped to the furthest week there is to see.
+        past = services.week_summary(self.sara, anchor=dt.date(2027, 2, 1))
+        self.assertEqual(past["week_start"], "2026-12-28")
+
+    def test_the_back_arrow_stops_at_the_week_of_the_first_record(self):
+        punch(self.sara, dt.date(2026, 12, 2), 9, 0)          # the week before this one
+        self.assertTrue(services.week_summary(self.sara)["can_go_back"])
+        first_week = services.week_summary(self.sara, anchor=dt.date(2026, 12, 2))
+        self.assertFalse(first_week["can_go_back"])           # nothing before it
+
+    def test_the_totals_add_up_the_way_the_card_says(self):
+        punch(self.sara, dt.date(2026, 12, 7), 9, 0)
+        punch(self.sara, dt.date(2026, 12, 7), 12, 0, "break_start")
+        punch(self.sara, dt.date(2026, 12, 7), 13, 0, "break_end")
+        punch(self.sara, dt.date(2026, 12, 7), 17, 0, "check_out")
+        punch(self.sara, dt.date(2026, 12, 10), 9, 10, late=10)   # today, late, still open
+        LeaveRequest.objects.create(employee=self.sara, day=dt.date(2026, 12, 8),
+                                    status=LeaveRequest.APPROVED, note="Dentist")
+        set_schedule(4, "09:00", "17:00", working_day=False)
+        totals = services.week_summary(self.sara)["totals"]
+        self.assertEqual(totals["worked"], 2)                 # Mon and Thu
+        self.assertEqual(totals["late"], 1)                   # Thu
+        self.assertEqual(totals["absent"], 1)                 # Wed, over and nothing happened
+        self.assertEqual(totals["leave"], 1)                  # Tue
+        self.assertEqual(totals["rest"], 1)                   # Fri
+        self.assertEqual(totals["net"], services._duration(7 * 3600 + 50 * 60))
+
+    def test_the_picked_day_marks_one_row_and_only_inside_the_week(self):
+        summary = services.week_summary(self.sara, picked_day=dt.date(2026, 12, 9))
+        picked = [d for d in summary["days"] if d["is_picked"]]
+        self.assertEqual(len(picked), 1)
+        self.assertEqual(picked[0]["date"], "2026-12-09")
+        self.assertEqual(summary["picked_iso"], "2026-12-09")
+        outside = services.week_summary(self.sara, picked_day=dt.date(2026, 12, 20))
+        self.assertEqual([d for d in outside["days"] if d["is_picked"]], [])
+        self.assertEqual(outside["picked_iso"], "")
+
+
+class OwnerWeekTests(TestCase):
+    """The same week for everybody: people down, days across."""
+
+    def setUp(self):
+        self.today = dt.date(2026, 12, 10)
+        freeze_clock(self, at(self.today, 10, 0))
+        for weekday in range(7):
+            set_schedule(weekday, "09:00", "17:00")
+        self.sara, _ = make_employee("Sara Hassan")
+        self.omar, _ = make_employee("Omar Adel")
+        backdate(self.sara, dt.date(2026, 12, 1))
+        backdate(self.omar, dt.date(2026, 12, 1))
+
+    def test_every_person_gets_seven_cells_in_week_order(self):
+        punch(self.sara, dt.date(2026, 12, 9), 9, 0)
+        punch(self.sara, dt.date(2026, 12, 9), 17, 0, "check_out")
+        week = services.owner_week_summary()
+        self.assertEqual(len(week["days"]), 7)
+        self.assertEqual(week["week_start"], "2026-12-07")
+        for person in week["people"]:
+            self.assertEqual(len(person["cells"]), 7)
+            self.assertEqual([c["iso"] for c in person["cells"]],
+                             [d["iso"] for d in week["days"]])
+        sara = [p for p in week["people"] if p["name"] == "Sara Hassan"][0]
+        self.assertEqual(sara["week_net"], services._duration(sara["week_net_seconds"]))
+        self.assertEqual(sara["week_net_seconds"], 8 * 3600)
+        self.assertEqual(sara["cells"][2]["status"], "Out")
+        self.assertEqual(week["days"][2]["present"], 1)       # Wed: only Sara
+        self.assertEqual(week["days"][2]["net"], "8h 00m")
+
+    def test_a_rest_day_is_rest_for_everyone_and_never_absent(self):
+        set_schedule(4, "09:00", "17:00", working_day=False)
+        week = services.owner_week_summary()
+        self.assertTrue(week["days"][4]["is_rest"])
+        for person in week["people"]:
+            self.assertEqual(person["cells"][4]["status"], "Rest")
+            self.assertEqual(person["cells"][4]["kind"], "muted")
+            self.assertNotEqual(person["cells"][4]["status"], "Absent")
+
+    def test_a_day_still_ahead_is_empty_and_never_absent(self):
+        week = services.owner_week_summary()
+        for person in week["people"]:
+            self.assertEqual(person["cells"][6]["status"], "")     # Sunday 13
+            self.assertIsNone(person["cells"][6]["kind"])
+        self.assertEqual(week["days"][6]["absent"], 0)
+
+    def test_a_disabled_person_shows_only_if_they_have_a_record(self):
+        nour, _ = make_employee("Nour Adel", active=False)
+        backdate(nour, dt.date(2026, 12, 1))
+        week = services.owner_week_summary()
+        self.assertNotIn("Nour Adel", [p["name"] for p in week["people"]])
+        punch(nour, dt.date(2026, 12, 8), 9, 0)
+        week = services.owner_week_summary()
+        self.assertIn("Nour Adel", [p["name"] for p in week["people"]])
+
+    def test_a_late_day_and_an_absent_day_are_counted_per_person(self):
+        punch(self.sara, dt.date(2026, 12, 9), 9, 40, late=40)
+        week = services.owner_week_summary()
+        sara = [p for p in week["people"] if p["name"] == "Sara Hassan"][0]
+        self.assertEqual(sara["cells"][2]["status"], "Late 40m")
+        self.assertEqual(sara["late_days"], 1)
+        # Monday, Tuesday and today are past their check-in with nothing recorded.
+        self.assertEqual(sara["absent_days"], 3)
+
+
+class WeekPageTests(TestCase):
+    """Both pages, rendered: the week card and the grid, and the day view still day."""
+
+    def setUp(self):
+        self.today = dt.date(2026, 12, 10)
+        freeze_clock(self, at(self.today, 10, 0))
+        for weekday in range(7):
+            set_schedule(weekday, "09:00", "17:00")
+        self.sara, password = make_employee("Sara Hassan")
+        backdate(self.sara, dt.date(2026, 12, 1))
+        self.employee = Client()
+        self.employee.post("/login", {"username": self.sara.username, "password": password})
+        self.owner = Client()
+        login_owner(self.owner)
+
+    def test_the_employee_page_shows_the_week(self):
+        page = self.employee.get("/me?week=2026-12-07")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Your week")
+        self.assertContains(page, 'class="week"')
+        self.assertNotContains(page, "Show day")
+        self.assertNotContains(page, "month-pill")
+
+    def test_a_day_in_the_link_opens_its_week_and_marks_the_day(self):
+        # Forward reaches the week a request is waiting in, so 16 December is reachable.
+        LeaveRequest.objects.create(employee=self.sara, day=dt.date(2026, 12, 21),
+                                    status=LeaveRequest.PENDING, note="Family")
+        page = self.employee.get("/me?day=2026-12-16")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "You jumped here")
+        self.assertContains(page, "14 - 20 Dec")
+
+    def test_the_owner_week_renders_the_grid_and_no_day_table(self):
+        page = self.owner.get("/admin?view=week")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Log for the week")
+        self.assertContains(page, 'class="wgrid"')
+        self.assertNotContains(page, 'id="log-body"')
+        self.assertNotContains(page, 'id="date"')
+        self.assertNotContains(page, 'id="stats"')
+
+    def test_the_owner_day_view_is_still_the_day_view(self):
+        page = self.owner.get("/admin")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Log for the day")
+        self.assertContains(page, 'id="log-body"')
+        self.assertContains(page, 'id="date"')
+        self.assertNotContains(page, 'class="wgrid"')
+
+    def test_the_switch_points_at_this_week_and_at_the_day_it_opens(self):
+        day_page = self.owner.get("/admin")
+        self.assertContains(day_page, "/admin?view=week&week=2026-12-10")
+        week_page = self.owner.get("/admin?view=week&week=2026-12-07")
+        self.assertContains(week_page, "/admin?date=2026-12-07")
