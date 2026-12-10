@@ -201,7 +201,7 @@
     if (!token) return;
     watching = true;
     scanner.watchTurn(token, direction, {
-      tries: 3,
+      tries: 2,
       onTrying: (attempt) => {
         scanner.setStatus('Watching for the turn', 'warn');
         hintEl.textContent = attempt === 1 ? ask : 'One more time: ' + ask;
@@ -212,12 +212,12 @@
       },
       onMiss: (attempt, tries, data) => {
         scanner.setStatus("Didn't catch the turn", 'warn');
-        hintEl.textContent = (data && data.note ? data.note + ' ' : '') + ask;
+        hintEl.textContent = 'Turn your head a little further and hold it for a moment.';
       },
       onGiveUp: (last) => {
         scanner.setStatus('No turn seen', 'warn');
-        hintEl.textContent = (last && last.message)
-          ? last.message
+        hintEl.textContent = (last && last.reason === 'frozen')
+          ? 'The camera sees no movement. Stand in the oval and check the light, then try again.'
           : 'No turn seen. Stand in the oval, then turn your head when it asks.';
       },
       onStopped: () => {

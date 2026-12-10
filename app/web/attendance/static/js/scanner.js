@@ -124,20 +124,26 @@ window.FaceGateScanner = (function () {
       }
     }
 
-    /* A face that matched but has not turned yet: watch fresh bursts for the turn.
+    /* A face that matched but has not turned yet: watch for the turn.
 
-       /api/turn answers turn or no turn for the burst it was given, so the page can say
-       what is happening at each step and ask again instead of holding one prompt until
-       the person gives up. The direction arrives with the token, so the page cannot pick
-       the one it happens to have on video, and the pass /api/turn returns is the only
-       thing /api/record accepts. */
+       /api/turn answers turn or no turn for the burst it was given, so the page asks
+       repeatedly instead of judging one short window and giving up. Three bursts back to
+       back cover about four seconds, which is long enough to read the instruction and
+       turn; a person who is still reading when the first burst starts is caught by the
+       second or third. The direction arrives with the token, so the page cannot pick the
+       one it happens to have on video, and the pass /api/turn returns is the only thing
+       /api/record accepts. */
     async function watchTurn(token, direction, options) {
       const step = options || {};
-      const tries = step.tries || 3;
+      const tries = step.tries || 2;
+      const bursts = step.bursts || 3;
+      // After giving up, hold off before the automatic scan starts again: the person needs
+      // a moment to read what happened, and firing six more bursts at them fixes nothing.
+      const cooldownMs = step.cooldown === undefined ? 6000 : step.cooldown;
       const word = direction === 'left' ? 'left' : 'right';
-      // The last answer from the server, so giving up can say what the camera measured
-      // instead of only that nothing was seen.
+      // The last answer from the server, so giving up can say what happened.
       let lastMiss = null;
+      let frozen = 0;
       try {
         for (let attempt = 1; attempt <= tries; attempt += 1) {
           if (!running) {
@@ -147,38 +153,57 @@ window.FaceGateScanner = (function () {
             return null;
           }
           if (step.onTrying) step.onTrying(attempt, word);
-          const burst = await captureBurst();
-          let response;
-          try {
-            response = await postJSON('/api/turn', { token: token, frames: burst.frames, gap_ms: burst.gapMs });
-          } catch (err) {
-            if (step.onError) step.onError(err);
-            return null;
-          }
-          const data = (response && response.data) || {};
-          if (response && response.ok && data.turn) {
-            if (step.onTurned) step.onTurned();
-            let recorded;
+          // The ask has only just appeared: give the person a moment to start moving, or
+          // the whole burst lands before the head does.
+          await sleep(300);
+          for (let round = 1; round <= bursts; round += 1) {
+            if (!running) {
+              if (step.onStopped) step.onStopped();
+              return null;
+            }
+            const burst = await captureBurst();
+            let response;
             try {
-              recorded = await postJSON('/api/record', { token: data.token });
+              response = await postJSON('/api/turn', { token: token, frames: burst.frames, gap_ms: burst.gapMs });
             } catch (err) {
               if (step.onError) step.onError(err);
               return null;
             }
-            if (step.onResult) step.onResult(recorded, (recorded && recorded.data) || {});
-            return recorded;
+            const data = (response && response.data) || {};
+            if (response && response.ok && data.turn) {
+              if (step.onTurned) step.onTurned();
+              let recorded;
+              try {
+                recorded = await postJSON('/api/record', { token: data.token });
+              } catch (err) {
+                if (step.onError) step.onError(err);
+                return null;
+              }
+              if (step.onResult) step.onResult(recorded, (recorded && recorded.data) || {});
+              return recorded;
+            }
+            if (data.reason === 'expired' || data.reason === 'face_service_down') {
+              if (step.onError) step.onError(data);
+              return null;
+            }
+            lastMiss = data;
+            if (data.reason === 'frozen') {
+              // The camera is returning the same number for every frame: no amount of
+              // retrying will help, and the person should not be asked to keep turning.
+              frozen += 1;
+              if (frozen >= 2) {
+                if (step.onGiveUp) step.onGiveUp(lastMiss);
+                await sleep(cooldownMs);
+                return null;
+              }
+            }
+            if (round < bursts) await sleep(120);
           }
-          if (data.reason === 'expired' || data.reason === 'face_service_down') {
-            if (step.onError) step.onError(data);
-            return null;
-          }
-          lastMiss = data;
-          if (step.onMiss) step.onMiss(attempt, tries, data);
-          // Let the "did not catch it" line be read before the next try starts, otherwise
-          // it is replaced in the same frame and nobody ever sees it.
-          if (attempt < tries) await sleep(900);
+          if (step.onMiss) step.onMiss(attempt, tries, lastMiss);
+          if (attempt < tries) await sleep(700);
         }
         if (step.onGiveUp) step.onGiveUp(lastMiss);
+        await sleep(cooldownMs);
         return null;
       } finally {
         if (step.onDone) step.onDone();

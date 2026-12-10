@@ -129,7 +129,7 @@
     if (!token) return;
     watching = true;
     scanner.watchTurn(token, direction, {
-      tries: 3,
+      tries: 2,
       onTrying: (attempt) => {
         say('Watching for the turn', 'warn');
         if (nextStep) nextStep.textContent = attempt === 1 ? ask : 'One more time: ' + ask;
@@ -140,13 +140,15 @@
       },
       onMiss: (attempt, tries, data) => {
         say("Didn't catch the turn", 'warn');
-        if (nextStep) nextStep.textContent = (data && data.note ? data.note + ' ' : '') + ask;
+        // Words, not the measurements: the numbers belong in the log, not in front of the
+        // person being checked.
+        if (nextStep) nextStep.textContent = 'Turn your head a little further and hold it for a moment.';
       },
       onGiveUp: (last) => {
         say('No turn seen', 'warn');
         if (nextStep) {
-          nextStep.textContent = (last && last.message)
-            ? last.message
+          nextStep.textContent = (last && last.reason === 'frozen')
+            ? 'The camera sees no movement. Stand in the oval, check the light, then press Scan now.'
             : 'No turn seen. Press Scan now to try again.';
         }
         againBtn.hidden = false;

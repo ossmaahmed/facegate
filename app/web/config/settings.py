@@ -98,6 +98,13 @@ STORAGES = {
 FACE_SERVICE_URL = env("FACE_SERVICE_URL", "http://face-service:8001")
 ADMIN_USERNAME = env("ADMIN_USERNAME", "admin")
 ADMIN_PASSWORD = env("ADMIN_PASSWORD", required=True)
+
+# The head-turn check. Off by default: a matched face records the scan on its own, the way
+# the app worked before the turn existed. Off means a photo of a registered employee can
+# check in, so it is for local use until the turn is settled; .env.example says so too.
+LIVENESS_ENABLED = env("LIVENESS", "off").strip().strip('"').strip("'").lower() in (
+    "on", "1", "true", "yes",
+)
 WORK_START = env("WORK_START", "09:00")  # HH:MM local time
 # Five minutes of grace after the shift starts before the day counts as late.
 LATE_GRACE_MINUTES = env_int("LATE_GRACE_MINUTES", 5)

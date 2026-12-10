@@ -21,13 +21,13 @@
       <div class="face-guide" id="face-guide"></div>
       <div class="camera-status" id="camera-status" data-state="idle">Camera off</div>
     </div>
-    <p class="kiosk-hint" id="hint">Starting the camera, then stand in front of it. Follow the instruction on screen.</p>
+    <p class="kiosk-hint" id="hint">Starting the camera, then stand in front of it. {% if liveness %}Follow the instruction on screen.{% else %}Check-in, break and check-out are recorded automatically.{% endif %}</p>
   </main>
 
   <footer class="kiosk-bar kiosk-foot">
     <div class="step"><span class="n">1</span>Stand in the frame</div>
     <div class="step"><span class="n">2</span>Look straight ahead</div>
-    <div class="step"><span class="n">3</span>Turn your head when asked</div>
+    <div class="step"><span class="n">3</span>{% if liveness %}Turn your head when asked{% else %}Checked in, you can go{% endif %}</div>
     <div class="kiosk-actions">
       <span class="kiosk-cam" id="cam-chip" hidden><span class="dot"></span>Camera on <span aria-hidden="true">&middot;</span> stops after 2 min idle</span>
       <button class="kiosk-ghost" id="start-camera" type="button" hidden><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/></svg>Start camera</button>

@@ -18,6 +18,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("face-service")
 
 MATCH_THRESHOLD = float(os.environ.get("MATCH_THRESHOLD", "0.45"))
+# Whether the web app is asking for head turns. This service still answers /turn either
+# way; the switch lives in the web app so that off means off for the whole flow.
+LIVENESS = os.environ.get("LIVENESS", "off").strip().strip('"').strip("'").lower() in (
+    "on", "1", "true", "yes",
+)
 EMBEDDING_DIM = 512
 
 VERIFY_TOTAL = Counter("face_verify", "Verification attempts by result", ["result"])
@@ -36,7 +41,10 @@ state = {}
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     state["backend"] = load_backend()  # raises at startup if the model cannot load
-    log.info("backend=%s threshold=%s", state["backend"].name, MATCH_THRESHOLD)
+    log.info(
+        "backend=%s threshold=%s liveness=%s",
+        state["backend"].name, MATCH_THRESHOLD, "on" if LIVENESS else "off",
+    )
     yield
     state.clear()
 
@@ -90,7 +98,8 @@ def _embed(image_b64: str):
 def health():
     if "backend" not in state:
         return Response('{"status": "starting"}', status_code=503, media_type="application/json")
-    return {"status": "ok", "backend": state["backend"].name}
+    return {"status": "ok", "backend": state["backend"].name,
+            "liveness": "on" if LIVENESS else "off"}
 
 
 @app.post("/enroll")
@@ -166,14 +175,15 @@ def turn(body: TurnIn):
     report = judge(turns, body.direction, frame_ms=body.gap_ms or DEFAULT_FRAME_MS)
     # A miss is logged loudly and with the numbers: best_turn against needed is what
     # tells a threshold that is too high from a head that turned the other way (which
-    # would mean the direction is wired backwards) from a face the detector never found.
+    # would mean the direction is wired backwards), from a face the detector never found,
+    # from a measurement that never moved (span=0, which is a code fault, not a person).
     logger = log.info if report["turn"] else log.warning
     logger(
         "turn ok=%s reason=%s dir=%s frames=%s seen=%s distinct=%s gap_ms=%s "
-        "best_turn=%s needed=%s other_way=%s",
+        "best_turn=%s needed=%s other_way=%s base=%s span=%s",
         report["turn"], report["reason"], report["direction"], report["frames"],
         report["seen"], report["distinct"], report["frame_ms"], report["best_turn"],
-        report["needed"], report["other_way"],
+        report["needed"], report["other_way"], report["base"], report["span"],
     )
     return {
         **report,

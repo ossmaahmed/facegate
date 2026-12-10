@@ -37,8 +37,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-facegate-local}
       MATCH_THRESHOLD: ${MATCH_THRESHOLD:-0.45}
       # How far the nose has to move off the centre of the face, as a share of the face
-      # width, for a head turn to count.
+      # width, for a head turn to count. Only used when LIVENESS is on.
       TURN_THRESHOLD: ${TURN_THRESHOLD:-0.5}
+      LIVENESS: ${LIVENESS:-off}
       FACE_BACKEND: ${FACE_BACKEND:-insightface}
     depends_on:
       postgres:
@@ -76,6 +77,8 @@ services:
       ATTENDANCE_COOLDOWN_SECONDS: ${ATTENDANCE_COOLDOWN_SECONDS:-60}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin-local-change-me}
+      # off: a matched face records on its own. on: the page asks for a head turn first.
+      LIVENESS: ${LIVENESS:-off}
       FACE_SERVICE_URL: http://face-service:8001
       POSTGRES_HOST: postgres
       POSTGRES_PORT: "5432"
