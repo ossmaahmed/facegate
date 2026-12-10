@@ -43,11 +43,21 @@ window.FaceGate = (function () {
     return (sum * 37) % 360;
   }
 
+  /* Stop whatever this element is showing. A stream nobody stopped is a camera light
+     that stays on, so every path that finishes with a camera goes through here. */
+  function stopStream(video) {
+    if (!video || !video.srcObject) return;
+    video.srcObject.getTracks().forEach((track) => track.stop());
+    video.srcObject = null;
+  }
+
   /* Resolves with the MediaStream, rejects with a readable Error. */
   async function startCamera(video) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('This browser cannot open a camera. Use Chrome, Edge or Firefox on localhost or HTTPS.');
     }
+    // One stream per element: asking twice used to leave the first one running.
+    stopStream(video);
     const stream = await navigator.mediaDevices.getUserMedia({
       /* Ask for 720p instead of whatever the browser defaults to: sharper faces at the
          same inference cost, and a 16:9 picture that matches the kiosk frame. */
@@ -103,5 +113,6 @@ window.FaceGate = (function () {
 
   function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
-  return { getCookie, postJSON, getJSON, esc, initials, hue, startCamera, captureFrame, fileToScaledB64, sleep };
+  return { getCookie, postJSON, getJSON, esc, initials, hue, startCamera, stopStream,
+           captureFrame, fileToScaledB64, sleep };
 })();

@@ -5,7 +5,7 @@
    employee is only created if the photo is usable. A photo that is refused creates
    nobody and says why, so the form is never left half done. */
 (function () {
-  const { startCamera, captureFrame, fileToScaledB64, postJSON } = window.FaceGate;
+  const { startCamera, stopStream, captureFrame, fileToScaledB64, postJSON } = window.FaceGate;
 
   const video = document.getElementById('video');
   const nameInput = document.getElementById('name');
@@ -136,6 +136,7 @@
     }
     try {
       const scaled = await fileToScaledB64(file);
+      if (!cameraFrame.hidden) closeCamera();
       picked = scaled;
       showPreview(scaled, file.name || 'Chosen photo');
       saveBtn.disabled = false;
@@ -147,23 +148,16 @@
   });
 
   function stopCamera() {
-    if (video && video.srcObject) {
-      video.srcObject.getTracks().forEach((track) => track.stop());
-      video.srcObject = null;
-    }
+    stopStream(video);
     cameraReady = false;
     if (captureBtn) captureBtn.disabled = true;
+    if (statusBox) setCameraStatus('Camera off', 'idle');
   }
 
-  useCameraBtn.addEventListener('click', async () => {
-    if (cameraAsked) {
-      cameraFrame.hidden = !cameraFrame.hidden;
-      cameraActions.hidden = cameraFrame.hidden;
-      return;
-    }
-    cameraAsked = true;
+  async function openCamera() {
     cameraFrame.hidden = false;
     cameraActions.hidden = false;
+    useCameraBtn.textContent = 'Hide the camera';
     setCameraStatus('Starting camera…', 'idle');
     try {
       await startCamera(video);
@@ -177,7 +171,29 @@
       const reason = err && err.message ? err.message.replace(/\.?$/, '.') : 'Could not open the camera.';
       setStatus(reason + ' Pick a photo instead.', 'warn');
     }
+  }
+
+  function closeCamera() {
+    // Backing out of the camera has to put the light out, not just hide the picture.
+    stopCamera();
+    cameraFrame.hidden = true;
+    cameraActions.hidden = true;
+    useCameraBtn.textContent = "Use this computer's camera instead";
+  }
+
+  useCameraBtn.addEventListener('click', () => {
+    if (!cameraFrame.hidden) {
+      closeCamera();
+      return;
+    }
+    cameraAsked = true;
+    openCamera();
   });
+
+  // Leaving the page with the camera on would leave the light on until the browser
+  // gets round to it, so stop it on the way out.
+  window.addEventListener('pagehide', stopCamera);
+  window.addEventListener('beforeunload', stopCamera);
 
   captureBtn.addEventListener('click', () => {
     if (!cameraReady) return;

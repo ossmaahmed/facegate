@@ -523,6 +523,12 @@
       photoStream.getTracks().forEach((track) => track.stop());
       photoStream = null;
     }
+    // The element keeps the stream too, and a stream the element still holds is a
+    // camera light that stays on.
+    if (photoVideo && photoVideo.srcObject) {
+      photoVideo.srcObject.getTracks().forEach((track) => track.stop());
+      photoVideo.srcObject = null;
+    }
     if (photoVideo) photoVideo.hidden = true;
     if (photoStart) photoStart.hidden = false;
     if (photoCapture) photoCapture.hidden = true;
@@ -540,6 +546,7 @@
   }
 
   async function openPhotoModal(id, name) {
+    stopPhotoCamera();
     photoEmployee = id;
     photoPending = null;
     photoName.textContent = name || '';
@@ -571,6 +578,10 @@
     photoModal.hidden = true;
     photoPending = null;
   }
+
+  // Navigating away with the modal open must not leave the camera running.
+  window.addEventListener('pagehide', stopPhotoCamera);
+  window.addEventListener('beforeunload', stopPhotoCamera);
 
   if (photoModal) {
     photoModal.addEventListener('click', (event) => {
