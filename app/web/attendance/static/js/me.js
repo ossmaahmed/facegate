@@ -203,6 +203,104 @@
     });
   }
 
+  /* A request that is still waiting can be changed or taken back. Both answer the same
+     way as asking does, so a redirect to the sign-in page is caught as a 401 and not
+     mistaken for a save. Answered requests are records: the buttons are not on them. */
+  const leaveList = document.getElementById('leave-list');
+  if (leaveList) {
+    const leaveMsg = document.getElementById('leave-msg');
+    const leaveSay = (text) => { if (leaveMsg) leaveMsg.textContent = text; };
+    const rowOf = (id) => leaveList.querySelector('.leave-item[data-leave="' + id + '"]');
+    const formOf = (id) => document.getElementById('leave-edit-' + id);
+    const enable = (el, on) => { if (el) el.disabled = on; };
+    const showEdit = (id, on) => {
+      const form = formOf(id);
+      if (form) form.hidden = !on;
+      const row = rowOf(id);
+      const edit = row && row.querySelector('[data-edit]');
+      if (edit) edit.hidden = on;
+    };
+
+    leaveList.addEventListener('click', async (event) => {
+      const editBtn = event.target.closest('[data-edit]');
+      const discardBtn = event.target.closest('[data-discard]');
+      const cancelBtn = event.target.closest('[data-cancel]');
+
+      if (editBtn) {
+        showEdit(editBtn.dataset.edit, true);
+        return;
+      }
+      if (discardBtn) {
+        showEdit(discardBtn.dataset.discard, false);
+        return;
+      }
+      if (cancelBtn) {
+        const id = cancelBtn.dataset.cancel;
+        if (!window.confirm('Cancel this request? Your admin will see it as withdrawn.')) return;
+        enable(cancelBtn, true);
+        try {
+          const res = await postJSON('/api/leave/' + id + '/withdraw', {});
+          if (res.status === 401) { window.location = '/login?next=/me'; return; }
+          if (!res.ok || !res.data || !res.data.ok) {
+            leaveSay((res.data && res.data.message) || 'That request could not be cancelled.');
+            enable(cancelBtn, false);
+            return;
+          }
+          const row = rowOf(id);
+          if (row) {
+            const badge = row.querySelector('.badge');
+            if (badge) {
+              badge.className = 'badge badge-muted';
+              badge.innerHTML = '<span class="dot"></span>' + res.data.status_label;
+            }
+            const actions = row.querySelector('.leave-actions');
+            if (actions) actions.remove();
+          }
+          const form = formOf(id);
+          if (form) form.remove();
+          leaveSay(res.data.message);
+        } catch (err) {
+          leaveSay('Network error. Nothing was sent.');
+          enable(cancelBtn, false);
+        }
+      }
+    });
+
+    leaveList.addEventListener('submit', async (event) => {
+      const form = event.target.closest('[data-form]');
+      if (!form) return;
+      event.preventDefault();
+      const id = form.dataset.form;
+      const day = form.querySelector('input[name=day]').value;
+      const note = form.querySelector('input[name=note]').value;
+      const save = form.querySelector('button[type=submit]');
+      if (!day) { leaveSay('Pick a day first.'); return; }
+      enable(save, true);
+      try {
+        const res = await postJSON('/api/leave/' + id + '/edit', { day: day, note: note });
+        if (res.status === 401) { window.location = '/login?next=/me'; return; }
+        if (!res.ok || !res.data || !res.data.ok) {
+          leaveSay((res.data && res.data.message) || 'That change could not be saved.');
+          enable(save, false);
+          return;
+        }
+        const row = rowOf(id);
+        if (row) {
+          const name = row.querySelector('.leave-id .n');
+          const meta = row.querySelector('.leave-meta');
+          if (name) name.textContent = res.data.day_label;
+          if (meta) meta.textContent = res.data.meta;
+        }
+        showEdit(id, false);
+        leaveSay(res.data.message);
+        enable(save, false);
+      } catch (err) {
+        leaveSay('Network error. Nothing was saved.');
+        enable(save, false);
+      }
+    });
+  }
+
   /* The hours on this page come from the admin's saved schedule, and the schedule is read
      live on every request. So a change the admin saves shows up here on its own: the page
      asks again every ten seconds, and immediately when the tab comes back into view,

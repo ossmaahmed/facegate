@@ -877,7 +877,7 @@ def day_summary(day=None):
 def leave_state_for(employee, day):
     """pending / approved for that employee and day, or None."""
     row = LeaveRequest.objects.filter(employee=employee, day=day).first()
-    if row is None or row.status == LeaveRequest.REJECTED:
+    if row is None or row.status in (LeaveRequest.REJECTED, LeaveRequest.WITHDRAWN):
         return None
     return row.status
 
@@ -912,6 +912,59 @@ def request_leave(employee, day, note=""):
     return LeaveRequest.objects.create(employee=employee, day=day, note=note), ""
 
 
+def edit_leave(employee, leave_id, day, note=""):
+    """Change the day or the reason on a request that is still waiting.
+
+    Returns (request, problem); problem is "" when the change was saved. The same rules as
+    asking apply, because a change can turn a fine day into one that is a rest day, in the
+    past, or already worked. A request the owner has answered, or one the employee has
+    withdrawn, is a record and cannot be changed.
+    """
+    leave = LeaveRequest.objects.filter(id=leave_id, employee=employee).first()
+    if leave is None:
+        return None, "That request is not on your list."
+    if leave.status != LeaveRequest.PENDING:
+        return None, "Only a request that is still waiting can be changed."
+    today = timezone.localdate()
+    if day is None:
+        return None, "Pick a day."
+    if day < today:
+        return None, "That day has already passed."
+    if day > today + dt.timedelta(days=365):
+        return None, "Pick a day inside the next year."
+    if not schedule_payload(day)["working_day"]:
+        return None, "That day is already a rest day."
+    start, end = day_bounds(day)
+    if AttendanceRecord.objects.filter(
+        employee=employee, recorded_at__gte=start, recorded_at__lt=end
+    ).exists():
+        return None, "You already have attendance recorded on that day."
+    clash = LeaveRequest.objects.filter(employee=employee, day=day).exclude(id=leave.id).first()
+    if clash is not None:
+        return None, "You already have a request for that day."
+    leave.day = day
+    leave.note = note
+    leave.save(update_fields=["day", "note"])
+    return leave, ""
+
+
+def withdraw_leave(employee, leave_id):
+    """Take back a request nobody has answered yet. Returns (request, problem).
+
+    It stays on the books as withdrawn rather than being deleted, so the owner can still
+    see that the day was asked for and then taken back.
+    """
+    leave = LeaveRequest.objects.filter(id=leave_id, employee=employee).first()
+    if leave is None:
+        return None, "That request is not on your list."
+    if leave.status != LeaveRequest.PENDING:
+        return None, "Only a request that is still waiting can be cancelled."
+    leave.status = LeaveRequest.WITHDRAWN
+    leave.decided_at = timezone.now()
+    leave.save(update_fields=["status", "decided_at"])
+    return leave, ""
+
+
 def decide_leave(leave_id, approve):
     """Approve or reject a request. Returns (request, problem)."""
     leave = LeaveRequest.objects.filter(id=leave_id).select_related("employee").first()
@@ -938,7 +991,17 @@ def _leave_row(row):
         "status": row.status,
         "status_label": row.get_status_display(),
         "asked": short_date_label(timezone.localtime(row.created_at).date()),
+        # What the row's second line says, so the page can repaint it after an edit.
+        "meta": (
+            f"{row.note} \u00b7 asked {short_date_label(timezone.localtime(row.created_at).date())}"
+            if row.note else f"asked {short_date_label(timezone.localtime(row.created_at).date())}"
+        ),
     }
+
+
+def leave_row(row):
+    """One request as the pages read it."""
+    return _leave_row(row)
 
 
 def leave_rows(pending_only=False):
@@ -947,6 +1010,16 @@ def leave_rows(pending_only=False):
     if pending_only:
         rows = rows.filter(status=LeaveRequest.PENDING)
     return [_leave_row(row) for row in rows[:60]]
+
+
+def leave_recent_rows(limit=8):
+    """Requests that are no longer waiting: answered, or withdrawn by the employee."""
+    rows = (
+        LeaveRequest.objects.select_related("employee")
+        .exclude(status=LeaveRequest.PENDING)
+        .order_by("-day", "employee__name")[:limit]
+    )
+    return [_leave_row(row) for row in rows]
 
 
 def employee_leave_rows(employee):

@@ -38,6 +38,8 @@ urlpatterns = [
     path("api/schedule", views.api_schedule),
     path("api/leave", views.api_leave),
     path("api/leave/<int:leave_id>/decide", views.api_leave_decide),
+    path("api/leave/<int:leave_id>/edit", views.api_leave_edit),
+    path("api/leave/<int:leave_id>/withdraw", views.api_leave_withdraw),
     path("api/admin/summary", views.api_summary),
     path("api/employees", views.api_employees),
     path("api/employees/<int:employee_id>/deactivate", views.api_deactivate),

@@ -39,6 +39,9 @@ from .services import (
     employee_rows,
     employee_today,
     earliest_check_in,
+    edit_leave,
+    leave_recent_rows,
+    leave_row,
     leave_rows,
     month_summary,
     record_attendance,
@@ -50,9 +53,15 @@ from .services import (
     schedule_payload,
     sign_in_problem,
     shift_label,
+    withdraw_leave,
 )
 
 log = logging.getLogger(__name__)
+
+
+def _leave_row_for(leave):
+    """One leave row's labels, the same way the list builds them."""
+    return leave_row(leave)
 
 
 def _json_body(request):
@@ -203,6 +212,7 @@ def admin_dashboard(request):
         "summary": day_summary(day),
         "employees": employee_rows(),
         "leave_requests": leave_rows(pending_only=True),
+        "leave_recent": leave_recent_rows(),
         "today": timezone.localdate().isoformat(),
         "admin_username": settings.ADMIN_USERNAME,
     })
@@ -258,6 +268,55 @@ def api_leave(request):
     audit("leave_requested", request, employee=employee, detail=str(day))
     return JsonResponse({"ok": True, "id": leave.id, "status": leave.status,
                          "message": "Asked. Your admin decides."})
+
+
+@require_POST
+@employee_api
+def api_leave_edit(request, leave_id):
+    """Change the day or the reason on one of the employee's own waiting requests."""
+    data = _json_body(request) or {}
+    employee = current_employee(request)
+    try:
+        day = dt.date.fromisoformat(str(data.get("day") or ""))
+    except (TypeError, ValueError):
+        return JsonResponse({"error": "bad_day", "message": "Pick a day."}, status=400)
+    note = str(data.get("note") or "").strip()[:200]
+    leave, problem = edit_leave(employee, leave_id, day, note)
+    if leave is None:
+        # Not on this employee's list answers like a missing row: an id from someone
+        # else's list must not tell them whether it exists.
+        status = 404 if problem == "That request is not on your list." else 400
+        return JsonResponse({"error": "not_allowed", "message": problem}, status=status)
+    audit("leave_edited", request, employee=employee, detail=f"{leave.id} {leave.day}")
+    row = _leave_row_for(leave)
+    return JsonResponse({
+        "ok": True,
+        "id": leave.id,
+        "day": leave.day.isoformat(),
+        "day_label": row["day_label"],
+        "meta": row["meta"],
+        "status": leave.status,
+        "message": "Updated. Still waiting for your admin.",
+    })
+
+
+@require_POST
+@employee_api
+def api_leave_withdraw(request, leave_id):
+    """Take back one of the employee's own waiting requests. It stays visible as withdrawn."""
+    employee = current_employee(request)
+    leave, problem = withdraw_leave(employee, leave_id)
+    if leave is None:
+        status = 404 if problem == "That request is not on your list." else 400
+        return JsonResponse({"error": "not_allowed", "message": problem}, status=status)
+    audit("leave_withdrawn", request, employee=employee, detail=f"{leave.id} {leave.day}")
+    return JsonResponse({
+        "ok": True,
+        "id": leave.id,
+        "status": leave.status,
+        "status_label": leave.get_status_display(),
+        "message": "Cancelled. Your admin sees it as withdrawn.",
+    })
 
 
 @require_POST

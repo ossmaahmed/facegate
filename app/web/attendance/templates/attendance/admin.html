@@ -219,6 +219,24 @@
             <div class="feed-empty">No requests waiting.</div>
             {% endfor %}
           </div>
+          {% if leave_recent %}
+          <div class="card-head">
+            <div class="card-title card-sub">Answered or withdrawn</div>
+          </div>
+          <div class="leave-list" id="leave-recent">
+            {% for req in leave_recent %}
+            <div class="leave-item" data-leave="{{ req.id }}">
+              <span class="avatar">{{ req.initials }}</span>
+              <div class="leave-id">
+                <div class="n">{{ req.name }}</div>
+                <div class="leave-meta">{{ req.short_label }}{% if req.note %} &middot; {{ req.note }}{% endif %}</div>
+              </div>
+              <div class="spacer"></div>
+              <span class="badge {% if req.status == 'approved' %}badge-ok{% else %}badge-muted{% endif %}"><span class="dot"></span>{{ req.status_label }}</span>
+            </div>
+            {% endfor %}
+          </div>
+          {% endif %}
         </section>
 
         <section class="card">

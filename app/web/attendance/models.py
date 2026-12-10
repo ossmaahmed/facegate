@@ -146,10 +146,14 @@ class LeaveRequest(models.Model):
     PENDING = "pending"
     APPROVED = "approved"
     REJECTED = "rejected"
+    # Withdrawn is the employee's own undo of a request nobody has answered yet. It is a
+    # state, not a delete, so the owner's record still shows that the day was asked for.
+    WITHDRAWN = "withdrawn"
     STATUSES = [
         (PENDING, "Pending"),
         (APPROVED, "Approved"),
         (REJECTED, "Rejected"),
+        (WITHDRAWN, "Withdrawn"),
     ]
 
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="leave_requests")

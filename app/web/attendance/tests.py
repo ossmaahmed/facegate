@@ -1290,6 +1290,159 @@ class LeaveTests(TestCase):
         self.assertNotContains(page, "omar only")
 
 
+class LeaveEditTests(TestCase):
+    """A waiting request can be changed or taken back; an answered one is a record."""
+
+    def setUp(self):
+        self.owner = Client()
+        login_owner(self.owner)
+        self.today = timezone.localdate()
+        self.tomorrow = self.today + dt.timedelta(days=1)
+        self.later = self.today + dt.timedelta(days=2)
+        # The days the tests move requests onto have to be working days, whatever weekday
+        # the suite happens to run on.
+        for offset in (1, 2, 3):
+            set_schedule((self.today + dt.timedelta(days=offset)).weekday(), "09:00", "17:00")
+        self.sara, self.password = make_employee("Sara Hassan")
+        self.karim, _ = make_employee("Karim Mostafa")
+        self.client = Client()
+        self.client.post("/login", {"username": self.sara.username, "password": self.password})
+
+    def ask(self, day=None, note="Dentist"):
+        response = post_json(self.client, "/api/leave",
+                             {"day": (day or self.tomorrow).isoformat(), "note": note})
+        self.assertTrue(response.json().get("ok"), response.content)
+        return response.json()["id"]
+
+    def test_a_waiting_request_can_be_moved_to_another_day(self):
+        leave_id = self.ask()
+        response = post_json(self.client, "/api/leave/%d/edit" % leave_id,
+                             {"day": self.later.isoformat(), "note": "Wedding"})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(body["status"], LeaveRequest.PENDING)
+        self.assertEqual(body["day"], self.later.isoformat())
+        self.assertIn("Wedding", body["meta"])
+        leave = LeaveRequest.objects.get(id=leave_id)
+        self.assertEqual(leave.day, self.later)
+        self.assertEqual(leave.note, "Wedding")
+        self.assertEqual(LeaveRequest.objects.count(), 1)
+
+    def test_a_day_that_is_already_asked_for_cannot_be_edited_onto(self):
+        first = self.ask()
+        self.ask(self.later, "Wedding")
+        response = post_json(self.client, "/api/leave/%d/edit" % first,
+                             {"day": self.later.isoformat()})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("already have a request", response.json()["message"])
+        self.assertEqual(LeaveRequest.objects.get(id=first).day, self.tomorrow)
+
+    def test_an_answered_request_cannot_be_changed_or_cancelled(self):
+        leave = LeaveRequest.objects.create(employee=self.sara, day=self.tomorrow, status=LeaveRequest.APPROVED)
+        edited = post_json(self.client, "/api/leave/%d/edit" % leave.id, {"day": self.later.isoformat()})
+        self.assertEqual(edited.status_code, 400)
+        self.assertIn("still waiting", edited.json()["message"])
+        cancelled = post_json(self.client, "/api/leave/%d/withdraw" % leave.id, {})
+        self.assertEqual(cancelled.status_code, 400)
+        leave.refresh_from_db()
+        self.assertEqual(leave.status, LeaveRequest.APPROVED)
+        self.assertEqual(leave.day, self.tomorrow)
+
+    def test_a_withdrawn_request_cannot_be_changed(self):
+        leave_id = self.ask()
+        self.assertEqual(post_json(self.client, "/api/leave/%d/withdraw" % leave_id, {}).status_code, 200)
+        again = post_json(self.client, "/api/leave/%d/edit" % leave_id, {"day": self.later.isoformat()})
+        self.assertEqual(again.status_code, 400)
+        self.assertEqual(LeaveRequest.objects.get(id=leave_id).day, self.tomorrow)
+
+    def test_another_employees_request_cannot_be_touched(self):
+        theirs = LeaveRequest.objects.create(employee=self.karim, day=self.tomorrow, note="Mine")
+        edited = post_json(self.client, "/api/leave/%d/edit" % theirs.id, {"day": self.later.isoformat()})
+        self.assertEqual(edited.status_code, 404)
+        cancelled = post_json(self.client, "/api/leave/%d/withdraw" % theirs.id, {})
+        self.assertEqual(cancelled.status_code, 404)
+        theirs.refresh_from_db()
+        self.assertEqual(theirs.day, self.tomorrow)
+        self.assertEqual(theirs.status, LeaveRequest.PENDING)
+
+    def test_cancelling_keeps_the_day_on_the_books_as_withdrawn(self):
+        leave_id = self.ask()
+        response = post_json(self.client, "/api/leave/%d/withdraw" % leave_id, {})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["status"], LeaveRequest.WITHDRAWN)
+        self.assertEqual(response.json()["status_label"], "Withdrawn")
+        leave = LeaveRequest.objects.get(id=leave_id)
+        self.assertEqual(leave.status, LeaveRequest.WITHDRAWN)
+        self.assertIsNotNone(leave.decided_at)
+        dashboard = self.owner.get("/admin").content.decode()
+        self.assertIn("Withdrawn", dashboard)
+        self.assertIn("Sara Hassan", dashboard)
+
+    def test_a_withdrawn_request_cannot_be_approved(self):
+        leave_id = self.ask()
+        post_json(self.client, "/api/leave/%d/withdraw" % leave_id, {})
+        decided = post_json(self.owner, "/api/leave/%d/decide" % leave_id, {"decision": "approve"})
+        self.assertEqual(decided.json()["status"], LeaveRequest.WITHDRAWN)
+        self.assertEqual(LeaveRequest.objects.get(id=leave_id).status, LeaveRequest.WITHDRAWN)
+
+    def test_the_page_offers_edit_and_cancel_only_on_waiting_requests(self):
+        self.ask()
+        LeaveRequest.objects.create(employee=self.sara, day=self.later, status=LeaveRequest.APPROVED)
+        page = self.client.get("/me").content.decode()
+        self.assertEqual(page.count('data-edit="'), 1)
+        self.assertEqual(page.count('data-cancel="'), 1)
+
+    def test_editing_needs_the_employee_session(self):
+        leave_id = self.ask()
+        anonymous = Client()
+        response = post_json(anonymous, "/api/leave/%d/edit" % leave_id, {"day": self.later.isoformat()})
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(response.json()["error"], "unauthorized")
+        self.assertEqual(LeaveRequest.objects.get(id=leave_id).day, self.tomorrow)
+
+
+class ApprovedLeaveShowsTests(TestCase):
+    """An approved day is leave everywhere: the employee's month and the owner's day."""
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        freeze_clock(self, at(self.today, 10, 0))
+        set_schedule(self.today.weekday(), "09:00", "17:00")
+        self.owner = Client()
+        login_owner(self.owner)
+        self.sara, self.password = make_employee("Sara Hassan")
+        self.client = Client()
+        self.client.post("/login", {"username": self.sara.username, "password": self.password})
+        self.leave = LeaveRequest.objects.create(
+            employee=self.sara, day=self.today, status=LeaveRequest.APPROVED, note="Family matter")
+
+    def test_the_employee_month_view_shows_the_day_as_leave(self):
+        summary = services.month_summary(self.sara)
+        row = [d for d in summary["days"] if d["date"] == self.today.isoformat()][0]
+        self.assertEqual(row["status"], "On leave")
+        self.assertEqual(row["status_kind"], "leave")
+        self.assertEqual(summary["totals"]["leave"], 1)
+        self.assertEqual(summary["totals"]["absent"], 0)
+        page = self.client.get("/me").content.decode()
+        self.assertIn("badge-leave", page)
+        self.assertIn("On leave", page)
+
+    def test_the_owners_day_shows_the_employee_on_leave_not_absent(self):
+        data = self.owner.get("/api/admin/summary").json()
+        self.assertEqual(data["absent"], [])
+        self.assertEqual(data["totals"]["absent"], 0)
+        row = [r for r in data["per_employee"] if r["name"] == "Sara Hassan"][0]
+        self.assertTrue(row["on_leave"])
+        page = self.owner.get("/admin").content.decode()
+        self.assertIn("On leave", page)
+
+    def test_the_owners_month_view_of_a_removed_employee_shows_leave(self):
+        Employee.objects.filter(id=self.sara.id).update(deleted_at=timezone.now())
+        page = self.owner.get("/admin/archive/%d" % self.sara.id).content.decode()
+        self.assertIn("On leave", page)
+
+
 class OvertimeTests(TestCase):
     def setUp(self):
         login_owner(self.client)
