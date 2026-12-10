@@ -2964,3 +2964,63 @@ class OwnerEarlyLeaveCardTests(TestCase):
         answered = services.fix_request_rows(answered_only=True, kind=FixRequest.EARLY_LEAVE)
         self.assertEqual(answered[0]["status"], FixRequest.APPROVED)
         self.assertEqual(answered[0]["leave_at"], "16:00")
+
+
+class CountsAndTenseTests(TestCase):
+    """The small words: a count of one, and a start time that has already passed."""
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, password = make_employee()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+        self.client = Client()
+        self.client.post("/login", {"username": self.employee.username, "password": password})
+
+    def test_one_worked_day_reads_one_day(self):
+        freeze_clock(self, at(self.today, 12, 0))
+        AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.CHECK_IN,
+            recorded_at=at(self.today, 9, 0), score=0.9,
+            shift_start=dt.time(9, 0), shift_end=dt.time(17, 0), grace_minutes=5,
+        )
+        page = self.client.get("/me")
+        self.assertContains(page, "1 day ·")
+        self.assertNotContains(page, "1 days")
+
+    def test_two_worked_days_read_two_days(self):
+        freeze_clock(self, at(self.today, 12, 0))
+        for day in (self.today, self.today - dt.timedelta(days=1)):
+            AttendanceRecord.objects.create(
+                employee=self.employee, kind=AttendanceRecord.CHECK_IN,
+                recorded_at=at(day, 9, 0), score=0.9,
+                shift_start=dt.time(9, 0), shift_end=dt.time(17, 0), grace_minutes=5,
+            )
+        self.assertContains(self.client.get("/me"), "2 days ·")
+
+    def test_the_owner_headcount_says_one_employee(self):
+        owner = Client()
+        login_owner(owner)
+        page = owner.get("/admin")
+        self.assertContains(page, "1</b> <span data-stat-word=\"employees\">employee</span>")
+
+    def test_before_the_shift_it_starts_and_after_it_started(self):
+        freeze_clock(self, at(self.today, 8, 52))
+        self.assertEqual(services.day_guide(self.employee)["big"]["label"],
+                         "Your shift starts at 09:00")
+        freeze_clock(self, at(self.today, 9, 40))
+        self.assertEqual(services.day_guide(self.employee)["big"]["label"],
+                         "Your shift started at 09:00")
+
+    def test_the_countdown_is_as_long_as_the_break_window(self):
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 0)):
+            services.record_punch(self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 10)):
+            services.record_punch(self.employee.id, AttendanceRecord.BREAK_START, 0.9)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 10)):
+            guide = services.day_guide(self.employee)
+        # The window is 13:00-14:00, so the countdown is a full hour and says so.
+        self.assertEqual(guide["countdown"]["total_seconds"], 60 * 60)
+        self.assertEqual(guide["break_minutes"], 60)
+        self.assertEqual(guide["big"]["label"], "left of your 60-minute break")
+        self.assertEqual(guide["countdown"]["ends_at"], "14:10")

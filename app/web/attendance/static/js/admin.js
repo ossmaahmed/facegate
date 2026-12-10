@@ -203,6 +203,11 @@
       statsEl.querySelectorAll('[data-stat="' + key + '"]').forEach((el) => {
         el.textContent = totals[key];
       });
+      // A count of one says "employee", not "1 employees".
+      statsEl.querySelectorAll('[data-stat-word="' + key + '"]').forEach((el) => {
+        const word = el.dataset.statWord || '';
+        el.textContent = totals[key] === 1 ? word.replace(/s$/, '') : word.replace(/s?$/, 's');
+      });
     });
   }
 

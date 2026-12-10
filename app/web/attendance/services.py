@@ -1777,9 +1777,15 @@ def day_guide(employee, day=None):
         line = f"Break window {break_label(payload) or 'not set'}"
         say = ""
     else:
-        big = {"value": now.strftime("%H:%M"),
-               "label": (f"Your shift starts at {_fmt_time(payload['shift_start'])}"
-                         if payload.get("shift_start") else "Not checked in yet")}
+        start_clock = payload.get("shift_start")
+        if not start_clock:
+            label = "Not checked in yet"
+        elif now.time() >= start_clock:
+            # The start has passed, so the sentence moves to the past with it.
+            label = f"Your shift started at {_fmt_time(start_clock)}"
+        else:
+            label = f"Your shift starts at {_fmt_time(start_clock)}"
+        big = {"value": now.strftime("%H:%M"), "label": label}
         line = ""
         say = "You have not checked in yet."
 
@@ -1793,7 +1799,7 @@ def day_guide(employee, day=None):
     # The hours that were in force when the day started, not the ones saved since.
     if snapshot.get("shift_start"):
         facts_row.append({"k": "Shift", "v": shift_label(snapshot)})
-    if not state["break_taken"] and snapshot.get("break_start"):
+    if snapshot.get("break_start"):
         facts_row.append({"k": "Break window", "v": break_label(snapshot)})
     if state["check_in"]:
         facts_row.append({"k": "In", "v": _fmt(state["check_in"].recorded_at)})

@@ -56,7 +56,7 @@
         <div class="card stat">
           <div class="stat-top"><span class="dot dot-ok"></span><span class="stat-label">{% if summary.is_today %}On site now{% else %}Present{% endif %}</span></div>
           <div class="stat-value num" data-stat="{% if summary.is_today %}inside{% else %}present{% endif %}">{% if summary.is_today %}{{ summary.totals.inside }}{% else %}{{ summary.totals.present }}{% endif %}</div>
-          <div class="stat-foot">of <b data-stat="employees">{{ summary.totals.employees }}</b> employees</div>
+          <div class="stat-foot">of <b data-stat="employees">{{ summary.totals.employees }}</b> <span data-stat-word="employees">employee{{ summary.totals.employees|pluralize }}</span></div>
         </div>
         <div class="card stat">
           <div class="stat-top"><span class="dot dot-warn"></span><span class="stat-label">{% if summary.is_today %}Late today{% else %}Late{% endif %}</span></div>

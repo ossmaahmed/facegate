@@ -420,7 +420,8 @@ def me_page(request):
                            picked_day=day)
     guide = day_guide(employee)
     totals = summary["totals"]
-    summary["week_label"] = f"· {totals['worked']} days · {totals['net']}"
+    worked = totals["worked"]
+    summary["week_label"] = f"· {worked} day{'' if worked == 1 else 's'} · {totals['net']}"
     return render(request, "attendance/me.html", {
         "employee": employee,
         "summary": summary,
