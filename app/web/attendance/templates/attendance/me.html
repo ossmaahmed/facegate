@@ -47,52 +47,107 @@
       </form>
     </header>
 
-    <div class="content" style="grid-template-columns: minmax(0, 1fr)">
+    <div class="content me-grid">
 
-      <section class="card full">
+      <section class="card" id="today-card">
         <div class="card-head">
           <div>
-            <div class="card-title">Check in from here</div>
-            <div class="card-sub">Use this device's camera. The same rules as the entrance kiosk.</div>
+            <div class="card-title">Today</div>
+            <div class="card-sub">What the door will record next</div>
           </div>
           <div class="spacer"></div>
-          <span class="cam-chip-light" id="cam-chip" hidden><span class="dot"></span>Camera on <span aria-hidden="true">&middot;</span> stops after 2 min idle</span>
+          <span class="badge badge-{{ panel.badge_kind }}" id="panel-badge"><span class="dot"></span><span id="panel-badge-text">{{ panel.badge }}</span></span>
         </div>
-        <div class="card-body" style="display:grid;grid-template-columns:300px minmax(0,1fr);gap:20px;align-items:start">
-          <div>
-            <div class="capture" id="camera-frame">
-              <video id="video" autoplay playsinline muted></video>
-              <div class="grid"></div>
-              <div class="vignette"></div>
-              <div class="face-guide"><div class="oval"></div></div>
-              <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
-              <div class="camera-pill" id="camera-status" data-state="idle">Camera off</div>
-            </div>
-            <div class="capture-actions">
-              <button class="btn" id="start-camera" type="button"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/></svg>Start camera</button>
-              <button class="btn btn-2" id="stop-camera" type="button" hidden><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/><path d="M3.5 20.5l17-17"/></svg>Stop camera</button>
-              <button class="btn btn-2" id="scan-now" type="button" hidden><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 012-2h2M20 8V6a2 2 0 00-2-2h-2M4 16v2a2 2 0 002 2h2M20 16v2a2 2 0 01-2 2h-2"/><circle cx="12" cy="12" r="3.2"/></svg>Scan now</button>
-              <button class="btn" id="scan-again" type="button" hidden>Scan again</button>
+        <div class="card-body">
+          <div class="alert alert-warn" id="today-reminder"{% if not today.reminder %} hidden{% endif %}>{{ today.reminder }}</div>
+          <div class="punch-row">
+            <button class="punch-primary" id="punch-primary" type="button"{% if not panel.primary %} hidden{% endif %} data-kind="{{ panel.primary.kind }}">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+              <span>{{ panel.primary.label }}</span>
+            </button>
+            <div class="punch-secondary" id="punch-secondary">
+              {% for action in panel.secondary %}
+              <button class="punch-secondary-btn" type="button" data-kind="{{ action.kind }}">{{ action.label }}</button>
+              {% endfor %}
             </div>
           </div>
-
-          <div class="today-panel">
-            <div class="alert alert-warn" id="today-reminder"{% if not today.reminder %} hidden{% endif %}>{{ today.reminder }}</div>
-            <div class="tp-head">
-              <span class="badge badge-{{ today.detail.status_kind }}"><span class="dot"></span>{{ today.detail.status }}</span>
-              {% if today.detail.check_in %}<span class="hint">since {{ today.detail.check_in }}</span>{% endif %}
-            </div>
-            <div class="row-between"><span class="k">Your shift today</span><span class="v num" id="today-shift">{{ today.shift }}</span></div>
-            <div class="row-between"><span class="k">Break window</span><span class="v num" id="today-break">{{ today.break_window|default:"None set" }}</span></div>
+          <div class="panel-state-line" id="panel-state-line">{{ panel.state_line }}</div>
+          <div class="rows">
             <div class="row-between"><span class="k">Break taken</span><span class="v num" id="today-break-taken">{{ today.detail.break_text|default:"—" }}</span></div>
+            <div class="row-between"><span class="k">Break window</span><span class="v num" id="today-break">{{ today.break_window|default:"None set" }}</span></div>
             <div class="row-between"><span class="k">Check-out</span><span class="v num" id="today-check-out">{{ today.detail.check_out|default:"Not yet" }}</span></div>
             <div class="row-between"><span class="k">Net hours so far</span><span class="v num" id="today-net">{{ today.detail.net|default:"0h 00m" }}</span></div>
-            <div class="tp-hint" id="today-next">{{ today.next_step }}</div>
+          </div>
+          <p class="tp-hint" id="today-next">{{ panel.note }}</p>
+          <p class="hint" id="punch-msg" role="status"></p>
+        </div>
+      </section>
+
+      <section class="card" id="punches-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Today's punches</div>
+            <div class="card-sub">Every record, in the order it happened</div>
+          </div>
+        </div>
+        <div class="card-body">
+          <div class="punch-list" id="punch-list">
+            {% for punch in punches %}
+            <div class="punch-item{% if punch.voided %} is-void{% endif %}" data-punch="{{ punch.id }}">
+              <div class="punch-time num">{{ punch.time }}</div>
+              <div class="punch-what">
+                <div class="punch-label">{{ punch.label }}{% if punch.voided %} <span class="punch-void">replaced</span>{% endif %}</div>
+                <div class="punch-meta">{% if punch.fix_status == 'pending' %}Waiting for the owner to answer{% else %}{{ punch.meta }}{% endif %}</div>
+              </div>
+              <div class="spacer"></div>
+              {% if punch.fix_status == 'pending' %}
+              <span class="badge badge-warn"><span class="dot"></span>Waiting</span>
+              {% elif not punch.voided %}
+              <button class="punch-fix" type="button" data-fix="{{ punch.id }}" data-when="{{ punch.time }}" data-kind="{{ punch.kind }}">Fix</button>
+              {% endif %}
+            </div>
+            {% empty %}
+            <div class="feed-empty">Nothing recorded yet today.</div>
+            {% endfor %}
+            <div class="punch-item is-empty">
+              <div class="punch-time num">--:--</div>
+              <div class="punch-what">
+                <div class="punch-label">Not recorded yet</div>
+                <div class="punch-meta">{% if panel.primary %}{{ panel.primary.label }} when you are ready.{% else %}Nothing more to record today.{% endif %}</div>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <section class="card full">
+      <section class="card" id="camera-card">
+        <div class="card-head">
+          <div>
+            <div class="card-title">Punch from this device</div>
+            <div class="card-sub">Same rules as the entrance kiosk. The buttons above work without it.</div>
+          </div>
+          <div class="spacer"></div>
+          <span class="cam-chip-light" id="cam-chip" hidden><span class="dot"></span>Camera on <span aria-hidden="true">&middot;</span> stops after 2 min idle</span>
+        </div>
+        <div class="card-body me-camera-body">
+          <div class="capture" id="camera-frame">
+            <video id="video" autoplay playsinline muted></video>
+            <div class="grid"></div>
+            <div class="vignette"></div>
+            <div class="face-guide"><div class="oval"></div></div>
+            <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+            <div class="camera-pill" id="camera-status" data-state="idle">Camera off</div>
+          </div>
+          <div class="capture-actions">
+            <button class="btn" id="start-camera" type="button"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/></svg>Start camera</button>
+            <button class="btn btn-2" id="stop-camera" type="button" hidden><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/><path d="M3.5 20.5l17-17"/></svg>Stop camera</button>
+            <button class="btn btn-2" id="scan-now" type="button" hidden><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 012-2h2M20 8V6a2 2 0 00-2-2h-2M4 16v2a2 2 0 002 2h2M20 16v2a2 2 0 01-2 2h-2"/><circle cx="12" cy="12" r="3.2"/></svg>Scan now</button>
+            <button class="btn" id="scan-again" type="button" hidden>Scan again</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" id="leave-card">
         <div class="card-head">
           <div>
             <div class="card-title">Leave requests</div>
@@ -137,10 +192,78 @@
         </div>
       </section>
 
-      {% include "attendance/_week.html" %}
+      <section class="card full">
+        {% include "attendance/_week.html" %}
+      </section>
 
     </div>
   </div>
 </div>
+
+<div class="sheet-overlay" id="guard" hidden>
+  <div class="guard-card" role="dialog" aria-modal="true" aria-labelledby="guard-title">
+    <div class="guard-head">
+      <span class="avatar avatar-xl" id="guard-initials"></span>
+      <div>
+        <h2 id="guard-title"></h2>
+        <p class="guard-sub" id="guard-sub"></p>
+      </div>
+    </div>
+    <p class="guard-body" id="guard-body"></p>
+    <div class="guard-chip" id="guard-chip"></div>
+    <div class="guard-actions">
+      <button class="btn btn-lg" id="guard-cancel" type="button"></button>
+      <button class="btn btn-lg btn-danger" id="guard-confirm" type="button"></button>
+    </div>
+    <p class="guard-foot" id="guard-foot"></p>
+  </div>
+</div>
+
+<div class="sheet-overlay" id="receipt" hidden>
+  <div class="receipt-card" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
+    <div class="receipt-head">
+      <span class="avatar avatar-xl" id="receipt-initials"></span>
+      <div>
+        <h2 id="receipt-title"></h2>
+        <p class="receipt-sub" id="receipt-sub"></p>
+      </div>
+    </div>
+    <div class="receipt-time" id="receipt-time"></div>
+    <p class="receipt-line" id="receipt-line"></p>
+    <div class="receipt-actions">
+      <button class="btn btn-2 btn-lg" id="receipt-undo" type="button">Undo</button>
+      <button class="btn btn-lg" id="receipt-done" type="button">Done</button>
+    </div>
+    <p class="receipt-count" id="receipt-count"></p>
+    <p class="receipt-foot">If you walk away before undoing it, press Fix on the punch in Today's punches.</p>
+  </div>
+</div>
+
+<div class="sheet-overlay" id="fix-sheet" hidden>
+  <div class="fix-card" role="dialog" aria-modal="true" aria-labelledby="fix-title">
+    <h2 id="fix-title">Fix this punch</h2>
+    <p class="fix-sub" id="fix-sub"></p>
+    <form id="fix-form">
+      {% for value, label in fix_reasons %}
+      <label class="fix-option">
+        <input type="radio" name="reason" value="{{ value }}"{% if forloop.first %} checked{% endif %}>
+        <span class="fix-option-body">
+          <span class="fix-option-title">{{ label }}</span>
+          <span class="fix-option-note">{% if value == 'not_mine' %}I did not check out. Remove this punch and keep my day open.{% elif value == 'wrong_time' %}Recorded at the wrong moment; it should read a different time.{% else %}I was stepping out for a break, not going home.{% endif %}</span>
+        </span>
+      </label>
+      {% endfor %}
+      <label class="field fix-note">
+        <span>Note for the owner (optional)</span>
+        <input class="input" type="text" id="fix-note" maxlength="200" placeholder="I scanned twice by mistake.">
+      </label>
+      <p class="hint" id="fix-msg" role="status"></p>
+      <div class="fix-actions">
+        <button class="btn btn-2" id="fix-cancel" type="button">Cancel</button>
+        <button class="btn" id="fix-send" type="submit">Send to owner</button>
+      </div>
+    </form>
+  </div>
+</div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/scanner.js' %}"></script><script src="{% static 'js/me.js' %}"></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/scanner.js' %}"></script><script src="{% static 'js/punch.js' %}"></script><script src="{% static 'js/me.js' %}"></script>{% endblock %}

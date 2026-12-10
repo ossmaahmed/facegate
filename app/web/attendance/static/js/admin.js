@@ -316,6 +316,69 @@
     });
   }
 
+  /* The two fix lists are drawn by the server, so the card is re-read after an answer:
+     the request leaves "waiting" and appears under "Answered" without a page reload. */
+  async function reloadFixCards() {
+    try {
+      const res = await fetch(window.location.pathname + window.location.search,
+        { credentials: 'same-origin', cache: 'no-store' });
+      if (!res.ok) return;
+      const doc = new DOMParser().parseFromString(await res.text(), 'text/html');
+      const freshList = doc.getElementById('fix-requests');
+      const freshDecided = doc.getElementById('fix-decided');
+      const freshCount = doc.getElementById('fix-count');
+      const decidedEl = document.getElementById('fix-decided');
+      if (freshList && fixList) fixList.innerHTML = freshList.innerHTML;
+      if (freshDecided && decidedEl) decidedEl.innerHTML = freshDecided.innerHTML;
+      if (freshCount && fixCount) fixCount.textContent = freshCount.textContent;
+    } catch (err) {
+      /* The message already says the answer was saved; the lists catch up on the next load. */
+    }
+  }
+
+  /* Punch fixes: the owner answers what the employee asked for. Approving writes a
+     correction and keeps the original punch on the record. */
+  const fixList = document.getElementById('fix-requests');
+  const fixCount = document.getElementById('fix-count');
+  const fixMsg = document.getElementById('fix-msg');
+
+  function fixSay(text) { if (fixMsg) fixMsg.textContent = text || ''; }
+
+  if (fixList) {
+    fixList.addEventListener('click', async (event) => {
+      const approve = event.target.closest('[data-fix-approve]');
+      const reject = event.target.closest('[data-fix-reject]');
+      const btn = approve || reject;
+      if (!btn || btn.disabled) return;
+      const item = btn.closest('[data-fix-request]');
+      const id = approve ? approve.dataset.fixApprove : reject.dataset.fixReject;
+      const kindEl = item ? item.querySelector('[data-fix-kind]') : null;
+      const timeEl = item ? item.querySelector('[data-fix-time]') : null;
+      btn.disabled = true;
+      try {
+        const res = await postJSON('/api/fix/' + id + '/decide', {
+          approve: !!approve,
+          kind: kindEl ? kindEl.value : '',
+          time: timeEl ? timeEl.value : '',
+        });
+        if (res.status === 401) { window.location = '/admin/login?next=/admin'; return; }
+        const data = (res && res.data) || {};
+        if (!res.ok || !data.ok) {
+          fixSay(data.message || 'That answer could not be saved.');
+          btn.disabled = false;
+          return;
+        }
+        fixSay(data.message || 'Saved.');
+        lastPayload = null;
+        refresh();
+        reloadFixCards();
+      } catch (err) {
+        fixSay('Network error. Nothing changed.');
+        btn.disabled = false;
+      }
+    });
+  }
+
   if (empList) {
     empList.addEventListener('click', (event) => {
       const btn = event.target.closest('[data-toggle]');

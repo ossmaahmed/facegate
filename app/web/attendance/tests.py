@@ -77,16 +77,21 @@ def set_schedule(weekday, start, end, break_start=None, break_end=None, working_
     return row
 
 
-def scan_through(client, match, turn_report=None):
-    """A whole scan the way the page does it: match, the turn it asked for, then the record.
+def scan_through(client, match, turn_report=None, kind="check_in", confirm=False):
+    """A whole scan the way the page does it: match, the turn it asked for, then the punch.
 
-    Returns the response that decided the outcome: the verify answer when the face did not
-    match, the turn answer when the burst did not show a turn, and the record answer when
-    it did.
+    The punch is chosen, never guessed: `kind` is what the person taps. Returns the response
+    that decided the outcome: the verify answer when the face did not match, the turn answer
+    when the burst did not show a turn, and the punch answer when it did.
     """
     with mock.patch("attendance.views.face_client.verify", return_value=match):
         asked = post_json(client, "/api/verify", {"frames": FRAMES})
     data = asked.json()
+    if data.get("match") and data.get("token"):
+        # Liveness is off: the matched face already opened the panel, so the punch is next.
+        return post_json(client, "/api/punch", {
+            "token": data["token"], "kind": kind, "confirm": confirm,
+        })
     if data.get("reason") != "turn_needed":
         return asked
     report = turn_report
@@ -97,7 +102,9 @@ def scan_through(client, match, turn_report=None):
         watched = post_json(client, "/api/turn", {"token": data["token"], "frames": FRAMES})
     if not watched.json().get("turn"):
         return watched
-    return post_json(client, "/api/record", {"token": watched.json()["token"]})
+    return post_json(client, "/api/punch", {
+        "token": watched.json()["token"], "kind": kind, "confirm": confirm,
+    })
 
 
 class LoginTests(TestCase):
@@ -416,13 +423,17 @@ class ScheduleTests(TestCase):
         self.assertEqual(row.net_minutes(), 9 * 60)
 
 
-class ClassificationTests(TestCase):
-    """The scan rules, tested against the classifier directly."""
+class PunchModelTests(TestCase):
+    """The punch the person chooses is the punch that is recorded.
+
+    Nothing here reads the clock to decide what a scan was: the clock only decides whether
+    a punch needs a question first, and whether a check-in is too early.
+    """
 
     def setUp(self):
         self.today = timezone.localdate()
         self.employee, _ = make_employee()
-        self.row = set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00")
+        set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00")
         self.payload = services.schedule_payload(self.today)
 
     def record(self, kind, hour, minute):
@@ -430,40 +441,110 @@ class ClassificationTests(TestCase):
             employee=self.employee, kind=kind, recorded_at=at(self.today, hour, minute), score=0.8
         )
 
-    def test_first_scan_of_the_day_is_the_check_in(self):
-        kind, refused = services.classify_scan(None, at(self.today, 9, 0), self.payload)
-        self.assertEqual(kind, AttendanceRecord.CHECK_IN)
-        self.assertFalse(refused)
+    def punch(self, kind, hour, minute, confirm=False):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, hour, minute)):
+            return services.record_punch(self.employee.id, kind, 0.9, confirm=confirm)
 
-    def test_a_scan_inside_the_break_window_starts_the_break(self):
-        last = self.record(AttendanceRecord.CHECK_IN, 8, 55)
-        kind, refused = services.classify_scan(last, at(self.today, 13, 10), self.payload)
-        self.assertEqual(kind, AttendanceRecord.BREAK_START)
-        self.assertFalse(refused)
+    def test_the_first_punch_is_whatever_the_person_chose(self):
+        record, status, _ = self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_IN)
 
-    def test_a_scan_while_on_break_ends_the_break(self):
-        last = self.record(AttendanceRecord.BREAK_START, 13, 10)
-        kind, refused = services.classify_scan(last, at(self.today, 13, 40), self.payload)
-        self.assertEqual(kind, AttendanceRecord.BREAK_END)
-        self.assertFalse(refused)
+    def test_a_break_outside_the_break_window_is_recorded_without_a_question(self):
+        # The window is a reminder now: it never decides that a punch was something else.
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        record, status, _ = self.punch(AttendanceRecord.BREAK_START, 11, 0)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.BREAK_START)
 
-    def test_any_other_scan_while_checked_in_is_the_check_out(self):
-        last = self.record(AttendanceRecord.CHECK_IN, 8, 55)
-        kind, refused = services.classify_scan(last, at(self.today, 17, 0), self.payload)
-        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
-        self.assertFalse(refused)
+    def test_the_person_can_end_the_break_they_started(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        self.record(AttendanceRecord.BREAK_START, 13, 10)
+        record, status, _ = self.punch(AttendanceRecord.BREAK_END, 13, 40)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.BREAK_END)
 
-    def test_after_a_break_the_next_scan_is_the_check_out(self):
-        last = self.record(AttendanceRecord.BREAK_END, 13, 40)
-        kind, refused = services.classify_scan(last, at(self.today, 13, 45), self.payload)
-        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
-        self.assertFalse(refused)
+    def test_a_check_out_right_after_the_check_in_asks_first(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        record, status, extra = self.punch(AttendanceRecord.CHECK_OUT, 8, 56)
+        self.assertIsNone(record)
+        self.assertEqual(status, "confirm")
+        self.assertIn("Check out now?", extra["guard"]["title"])
+        self.assertIn("0h 01m", extra["guard"]["chip"])
+        self.assertEqual(AttendanceRecord.objects.filter(kind=AttendanceRecord.CHECK_OUT).count(), 0)
 
-    def test_a_scan_after_the_check_out_is_refused(self):
-        last = self.record(AttendanceRecord.CHECK_OUT, 17, 0)
-        kind, refused = services.classify_scan(last, at(self.today, 17, 5), self.payload)
-        self.assertIsNone(kind)
-        self.assertTrue(refused)
+    def test_the_same_check_out_lands_once_the_person_says_yes(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        record, status, _ = self.punch(AttendanceRecord.CHECK_OUT, 8, 56, confirm=True)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_OUT)
+
+    def test_a_break_with_no_check_in_asks_first_and_then_records(self):
+        record, status, extra = self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        self.assertIsNone(record)
+        self.assertEqual(status, "confirm")
+        self.assertIn("without checking in", extra["guard"]["title"])
+        record, status, _ = self.punch(AttendanceRecord.BREAK_START, 13, 10, confirm=True)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.BREAK_START)
+
+    def test_a_punch_after_the_check_out_is_refused(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        self.record(AttendanceRecord.CHECK_OUT, 17, 0)
+        record, status, extra = self.punch(AttendanceRecord.CHECK_OUT, 17, 5)
+        self.assertIsNone(record)
+        self.assertEqual(status, "not_now")
+        self.assertIn("already closed", extra["message"])
+
+    def test_a_second_check_in_is_refused(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        record, status, extra = self.punch(AttendanceRecord.CHECK_IN, 9, 30)
+        self.assertIsNone(record)
+        self.assertEqual(status, "not_now")
+        self.assertIn("already checked in", extra["message"])
+
+    def test_one_break_a_day(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        self.record(AttendanceRecord.BREAK_START, 13, 0)
+        self.record(AttendanceRecord.BREAK_END, 13, 20)
+        record, status, extra = self.punch(AttendanceRecord.BREAK_START, 15, 0)
+        self.assertIsNone(record)
+        self.assertEqual(status, "not_now")
+        self.assertIn("already took your break", extra["message"])
+
+    def test_ending_a_break_that_was_never_started_is_refused(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        record, status, extra = self.punch(AttendanceRecord.BREAK_END, 14, 0)
+        self.assertIsNone(record)
+        self.assertEqual(status, "not_now")
+        self.assertIn("not on a break", extra["message"])
+
+    def test_the_panel_offers_the_next_step_and_the_others_beside_it(self):
+        panel = services.punch_panel(self.employee)
+        self.assertEqual(panel["primary"]["kind"], AttendanceRecord.CHECK_IN)
+        kinds = [action["kind"] for action in panel["secondary"]]
+        self.assertIn(AttendanceRecord.CHECK_OUT, kinds)
+        self.assertNotIn(AttendanceRecord.BREAK_END, kinds)
+
+    def test_the_panel_moves_on_after_a_check_in(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        panel = services.punch_panel(self.employee)
+        self.assertIn(panel["primary"]["kind"], (AttendanceRecord.BREAK_START, AttendanceRecord.CHECK_OUT))
+        self.assertIn("Checked in at", panel["state_line"])
+
+    def test_undo_takes_a_punch_back_inside_the_minute(self):
+        record, _, _ = self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        taken, status = services.undo_punch(self.employee.id, record.id, now=record.recorded_at + dt.timedelta(seconds=30))
+        self.assertIsNone(status)
+        self.assertEqual(taken.id, record.id)
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_undo_is_refused_after_the_minute(self):
+        record, _, _ = self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        taken, status = services.undo_punch(self.employee.id, record.id, now=record.recorded_at + dt.timedelta(seconds=61))
+        self.assertIsNone(taken)
+        self.assertEqual(status, "expired")
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
 
 
 class ScanRuleTests(TestCase):
@@ -496,19 +577,21 @@ class ScanRuleTests(TestCase):
     # Rule 1: a check-in opens thirty minutes before the shift and no earlier.
 
     def test_a_check_in_more_than_thirty_minutes_early_is_refused(self):
-        kind, reason = services.classify_scan(None, at(self.today, 8, 29), self.payload)
-        self.assertIsNone(kind)
-        self.assertEqual(reason, "too_early")
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 8, 29)):
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
+        self.assertIsNone(record)
+        self.assertEqual(status, "too_early")
 
     def test_a_check_in_thirty_minutes_early_is_accepted(self):
-        kind, reason = services.classify_scan(None, at(self.today, 8, 30), self.payload)
-        self.assertEqual(kind, AttendanceRecord.CHECK_IN)
-        self.assertIsNone(reason)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 8, 30)):
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_IN)
 
     def test_an_early_scan_writes_nothing_and_says_why(self):
         match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 7, 0)):
-            data = scan_through(Client(), match).json()
+            data = scan_through(Client(), match, kind=AttendanceRecord.CHECK_IN).json()
         self.assertEqual(data["reason"], "too_early")
         self.assertEqual(data["shift_start"], "09:00")
         self.assertEqual(data["earliest"], "08:30")
@@ -520,9 +603,10 @@ class ScanRuleTests(TestCase):
         # The admin's rest day wins over the early rule: the scan is not "too early", it is
         # a day nobody is expected in, so it records nothing and says which it is.
         set_schedule(self.today.weekday(), "09:00", "17:00", working_day=False)
-        kind, reason = services.classify_scan(None, at(self.today, 6, 0), services.schedule_payload(self.today))
-        self.assertIsNone(kind)
-        self.assertEqual(reason, "rest_day")
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 6, 0)):
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
+        self.assertIsNone(record)
+        self.assertEqual(status, "rest_day")
 
     # Rule 2: five minutes of grace after the shift start.
 
@@ -540,33 +624,44 @@ class ScanRuleTests(TestCase):
         self.assertEqual(Schedule._meta.get_field("grace_minutes").default, 5)
         self.assertEqual(AttendanceRecord._meta.get_field("grace_minutes").default, 5)
 
-    # Rule 3: one break a day, started and ended by scans inside the break window.
+    # Rule 3: one break a day, started and ended by the person's own punches.
 
-    def test_a_scan_outside_the_break_window_is_the_check_out(self):
-        last = self.record(AttendanceRecord.CHECK_IN, 9, 0)
-        kind, _ = services.classify_scan(last, at(self.today, 11, 0), self.payload)
-        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
-
-    def test_the_second_scan_inside_the_window_ends_the_break(self):
+    def test_a_break_punch_outside_the_window_is_still_a_break(self):
         self.record(AttendanceRecord.CHECK_IN, 9, 0)
-        last = self.record(AttendanceRecord.BREAK_START, 13, 5)
-        kind, _ = services.classify_scan(last, at(self.today, 13, 40), self.payload)
-        self.assertEqual(kind, AttendanceRecord.BREAK_END)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 11, 0)):
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.BREAK_START, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.BREAK_START)
 
-    def test_a_break_already_taken_is_not_started_again(self):
-        last = self.record(AttendanceRecord.CHECK_IN, 9, 0)
-        kind, _ = services.classify_scan(last, at(self.today, 13, 10), self.payload, break_taken=True)
-        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
+    def test_the_break_is_ended_by_the_person_not_by_the_clock(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        self.record(AttendanceRecord.BREAK_START, 13, 5)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 40)):
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.BREAK_END, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.BREAK_END)
 
-    def test_a_fourth_scan_inside_the_window_is_the_check_out(self):
-        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 0)):
-            services.record_attendance(self.employee.id, 0.9)
-        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 5)):
-            services.record_attendance(self.employee.id, 0.9)
-        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 20)):
-            services.record_attendance(self.employee.id, 0.9)
-        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 35)):
-            record, status = services.record_attendance(self.employee.id, 0.9)
+    def test_a_break_already_taken_is_refused(self):
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        self.record(AttendanceRecord.BREAK_START, 13, 5)
+        self.record(AttendanceRecord.BREAK_END, 13, 20)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 40)):
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.BREAK_START, 0.9)
+        self.assertIsNone(record)
+        self.assertEqual(status, "not_now")
+
+    def test_four_punches_make_the_day_the_person_asked_for(self):
+        punches = [
+            (AttendanceRecord.CHECK_IN, 9, 0),
+            (AttendanceRecord.BREAK_START, 13, 5),
+            (AttendanceRecord.BREAK_END, 13, 20),
+            (AttendanceRecord.CHECK_OUT, 13, 35),
+        ]
+        record = None
+        status = None
+        for kind, hour, minute in punches:
+            with mock.patch("attendance.services.timezone.now", return_value=at(self.today, hour, minute)):
+                record, status, _ = services.record_punch(self.employee.id, kind, 0.9, confirm=True)
         self.assertIsNone(status)
         self.assertEqual(record.kind, AttendanceRecord.CHECK_OUT)
         self.assertEqual(
@@ -589,15 +684,17 @@ class ScanRuleTests(TestCase):
         self.assertEqual(facts["flag"], "Break ran 25 min past the window")
         self.assertEqual(facts["flag_minutes"], 25)
 
-    def test_a_break_nobody_ended_is_closed_at_the_window_end_and_flagged(self):
+    def test_a_break_nobody_ended_is_flagged_and_nothing_is_written_for_them(self):
         self.record(AttendanceRecord.CHECK_IN, 9, 0)
-        self.record(AttendanceRecord.BREAK_START, 13, 0)
+        start = self.record(AttendanceRecord.BREAK_START, 13, 0)
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 15, 0)):
-            services.close_unfinished(self.today)
-        last = AttendanceRecord.objects.filter(employee=self.employee).order_by("recorded_at").last()
-        self.assertEqual(last.kind, AttendanceRecord.BREAK_END)
-        self.assertEqual(timezone.localtime(last.recorded_at).strftime("%H:%M"), "14:00")
-        self.assertEqual(last.flag, AttendanceRecord.FLAG_BREAK_NOT_ENDED)
+            services.flag_unfinished(self.today)
+        # No break-end is invented: the app never punches for somebody.
+        self.assertFalse(
+            AttendanceRecord.objects.filter(kind=AttendanceRecord.BREAK_END).exists()
+        )
+        start.refresh_from_db()
+        self.assertEqual(start.flag, AttendanceRecord.FLAG_BREAK_NOT_ENDED)
         self.assertIn("Break was never ended", services.day_detail(self.employee, self.today)["flag"])
 
     # Rule 5: no rounding anywhere.
@@ -620,10 +717,11 @@ class ScanRuleTests(TestCase):
     # Rule 6: a check-out is accepted any time after the check-in.
 
     def test_a_check_out_right_after_the_check_in_is_accepted(self):
-        last = self.record(AttendanceRecord.CHECK_IN, 9, 0)
-        kind, reason = services.classify_scan(last, at(self.today, 9, 30), self.payload)
-        self.assertEqual(kind, AttendanceRecord.CHECK_OUT)
-        self.assertIsNone(reason)
+        self.record(AttendanceRecord.CHECK_IN, 9, 0)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 30)):
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_OUT)
 
     def test_time_after_the_shift_end_is_overtime(self):
         self.record(AttendanceRecord.CHECK_IN, 9, 0)
@@ -638,7 +736,8 @@ class ScanRuleTests(TestCase):
     def test_the_reminder_waits_ten_minutes_after_the_shift_end(self):
         self.record(AttendanceRecord.CHECK_IN, 9, 0)
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 9)):
-            self.assertIsNone(services.employee_today(self.employee)["reminder"])
+            reminder = services.employee_today(self.employee)["reminder"] or ""
+        self.assertNotIn("not checked out", reminder)
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 10)):
             reminder = services.employee_today(self.employee)["reminder"]
         self.assertIn("17:00", reminder)
@@ -658,43 +757,37 @@ class ScanRuleTests(TestCase):
         self.assertEqual(row["flag"], "No check-out")
         self.assertEqual(row["flag_minutes"], 10)
 
-    def test_auto_close_is_off_by_default(self):
-        self.assertFalse(settings.AUTO_CLOSE_MISSING_CHECKOUT)
-
-    @override_settings(AUTO_CLOSE_MISSING_CHECKOUT=True)
-    def test_auto_close_ends_the_day_thirty_minutes_after_the_shift_end(self):
+    def test_nothing_closes_a_day_on_its_own(self):
+        # Even with the old auto-close switch on, the app never punches for somebody: the
+        # day is flagged and the reminder is shown instead.
         self.record(AttendanceRecord.CHECK_IN, 9, 0)
-        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 29)):
-            services.close_unfinished(self.today)
+        with override_settings(AUTO_CLOSE_MISSING_CHECKOUT=True):
+            with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 18, 0)):
+                services.flag_unfinished(self.today)
         self.assertFalse(AttendanceRecord.objects.filter(kind=AttendanceRecord.CHECK_OUT).exists())
-        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 30)):
-            services.close_unfinished(self.today)
-        closed = AttendanceRecord.objects.get(kind=AttendanceRecord.CHECK_OUT)
-        self.assertEqual(timezone.localtime(closed.recorded_at).strftime("%H:%M"), "17:30")
-        self.assertEqual(closed.flag, AttendanceRecord.FLAG_NO_CHECK_OUT)
 
     # Rule 8: the day closes at the check-out, and a scan after midnight is a new day.
 
-    def test_a_scan_after_the_check_out_is_refused_and_writes_nothing(self):
+    def test_a_punch_after_the_check_out_is_refused_and_writes_nothing(self):
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 0)):
-            services.record_attendance(self.employee.id, 0.9)
+            services.record_punch(self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 0)):
-            services.record_attendance(self.employee.id, 0.9)
+            services.record_punch(self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 30)):
-            record, status = services.record_attendance(self.employee.id, 0.9)
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
         self.assertIsNone(record)
-        self.assertEqual(status, "done")
+        self.assertEqual(status, "not_now")
         self.assertEqual(AttendanceRecord.objects.count(), 2)
 
-    def test_a_scan_after_midnight_belongs_to_the_new_day(self):
+    def test_a_punch_after_midnight_belongs_to_the_new_day(self):
         tomorrow = self.today + dt.timedelta(days=1)
         set_schedule(tomorrow.weekday(), "00:00", "08:00")
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 0)):
-            services.record_attendance(self.employee.id, 0.9)
+            services.record_punch(self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 0)):
-            services.record_attendance(self.employee.id, 0.9)
+            services.record_punch(self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
         with mock.patch("attendance.services.timezone.now", return_value=at(tomorrow, 0, 5)):
-            record, status = services.record_attendance(self.employee.id, 0.9)
+            record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
         self.assertIsNone(status)
         self.assertEqual(record.kind, AttendanceRecord.CHECK_IN)
         self.assertEqual(timezone.localtime(record.recorded_at).date(), tomorrow)
@@ -725,7 +818,12 @@ class VerifyTests(TestCase):
         self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.71}
 
     def verify(self, result, client=None):
+        """A face match. It opens the panel and records nothing."""
         return scan_through(client or self.client, result)
+
+    def punch(self, kind, client=None, confirm=False):
+        """A face match, then the punch the person tapped."""
+        return scan_through(client or self.client, self.match, kind=kind, confirm=confirm)
 
     def test_no_employees_enrolled(self):
         Employee.objects.all().delete()
@@ -736,20 +834,28 @@ class VerifyTests(TestCase):
         response = self.verify({"match": False, "reason": "no_face", "score": 0.0})
         self.assertEqual(response.json()["reason"], "no_face")
 
-    def test_match_records_check_in_then_check_out(self):
-        first = self.verify(self.match).json()
+    def test_a_matched_face_opens_the_panel_and_records_nothing(self):
+        with mock.patch("attendance.views.face_client.verify", return_value=self.match):
+            data = post_json(self.client, "/api/verify", {"frames": FRAMES}).json()
+        self.assertTrue(data["match"])
+        self.assertEqual(data["name"], "Sara Hassan")
+        self.assertTrue(data["token"])
+        self.assertEqual(data["panel"]["primary"]["kind"], AttendanceRecord.CHECK_IN)
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    def test_the_person_chooses_the_check_in_and_then_the_check_out(self):
+        first = self.punch("check_in").json()
         self.assertEqual(first["kind"], "check_in")
         AttendanceRecord.objects.update(recorded_at=timezone.now() - dt.timedelta(minutes=5))
-        second = self.verify(self.match).json()
+        second = self.punch("check_out", confirm=True).json()
         self.assertEqual(second["kind"], "check_out")
         self.assertEqual(AttendanceRecord.objects.count(), 2)
 
-    def test_repeat_scan_inside_cooldown_does_not_flip_the_state(self):
-        self.verify(self.match)
-        again = self.verify(self.match).json()
-        self.assertTrue(again["match"])
-        self.assertTrue(again["duplicate"])
-        self.assertEqual(again["kind"], "check_in")
+    def test_a_second_check_in_is_refused_and_changes_nothing(self):
+        self.punch("check_in")
+        again = self.punch("check_in").json()
+        self.assertFalse(again["ok"])
+        self.assertEqual(again["reason"], "not_now")
         self.assertEqual(AttendanceRecord.objects.count(), 1)
 
     def test_deactivated_employee_is_reported_separately(self):
@@ -768,7 +874,7 @@ class VerifyTests(TestCase):
 
     def test_arriving_ten_minutes_early_is_recorded_and_not_late(self):
         set_schedule(self.today.weekday(), "09:10", "18:00", grace=0)
-        self.verify(self.match)
+        self.punch("check_in")
         record = AttendanceRecord.objects.get()
         self.assertEqual(record.kind, AttendanceRecord.CHECK_IN)
         self.assertFalse(record.is_late)
@@ -776,31 +882,32 @@ class VerifyTests(TestCase):
 
     def test_arrival_after_the_grace_window_is_late(self):
         set_schedule(self.today.weekday(), "08:00", "18:00", grace=0)
-        self.verify(self.match)
+        self.punch("check_in")
         record = AttendanceRecord.objects.get()
         self.assertTrue(record.is_late)
         self.assertEqual(record.late_minutes, 60)
 
-    def test_five_scans_make_a_day_and_the_fifth_is_refused(self):
+    def test_four_punches_make_a_day_and_the_fifth_is_refused(self):
         set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0)
 
-        def scan(hour, minute):
+        def punch(kind, hour, minute, confirm=False):
             now = at(self.today, hour, minute)
             with mock.patch("attendance.services.timezone.now", return_value=now):
-                return self.verify(self.match).json()
+                return self.punch(kind, confirm=confirm).json()
 
-        self.assertEqual(scan(9, 0)["kind"], "check_in")
-        self.assertEqual(scan(13, 10)["kind"], "break_start")
-        self.assertEqual(scan(13, 40)["kind"], "break_end")
-        self.assertEqual(scan(17, 0)["kind"], "check_out")
-        refused = scan(17, 10)
-        self.assertTrue(refused["refused"])
-        self.assertEqual(refused["message"], "You are done for the day. See you tomorrow.")
+        self.assertEqual(punch("check_in", 9, 0)["kind"], "check_in")
+        self.assertEqual(punch("break_start", 13, 10)["kind"], "break_start")
+        self.assertEqual(punch("break_end", 13, 40)["kind"], "break_end")
+        self.assertEqual(punch("check_out", 17, 0)["kind"], "check_out")
+        refused = punch("check_in", 17, 10)
+        self.assertFalse(refused["ok"])
+        self.assertEqual(refused["reason"], "not_now")
+        self.assertIn("already closed", refused["message"])
         self.assertEqual(AttendanceRecord.objects.count(), 4)
 
     def test_the_snapshot_is_written_onto_the_record(self):
         set_schedule(self.today.weekday(), "08:00", "16:00", "12:00", "12:30", grace=10)
-        self.verify(self.match)
+        self.punch("check_in")
         record = AttendanceRecord.objects.get()
         self.assertEqual(record.shift_start, dt.time(8, 0))
         self.assertEqual(record.shift_end, dt.time(16, 0))
@@ -816,12 +923,14 @@ class VerifyTests(TestCase):
 
     def test_an_employee_scanning_their_own_face_is_recorded(self):
         self.client.post("/login", {"username": self.employee.username, "password": self.password})
-        response = self.verify(self.match)
+        response = self.punch("check_in")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["kind"], "check_in")
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
 
     def test_employee_history_cannot_be_deleted(self):
-        self.verify(self.match)
+        self.punch("check_in")
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
         with self.assertRaises(ProtectedError):
             self.employee.delete()
 
@@ -1169,13 +1278,13 @@ class TurnTests(TestCase):
                 "turn": True, "seen": 16, "best_turn": 0.9, "needed": 0.5}):
             watched = post_json(self.client, "/api/turn", {"token": data["token"], "frames": FRAMES}).json()
         self.assertTrue(watched["turn"])
-        recorded = post_json(self.client, "/api/record", {"token": watched["token"]})
+        recorded = post_json(self.client, "/api/punch", {"token": watched["token"], "kind": "check_in"})
         self.assertEqual(recorded.json()["kind"], "check_in")
         self.assertEqual(AttendanceRecord.objects.count(), 1)
 
     def test_the_challenge_token_cannot_record_without_the_turn(self):
         data = self.ask()
-        refused = post_json(self.client, "/api/record", {"token": data["token"]})
+        refused = post_json(self.client, "/api/punch", {"token": data["token"], "kind": "check_in"})
         self.assertEqual(refused.status_code, 400)
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
@@ -1831,14 +1940,15 @@ class LivenessSwitchTests(TestCase):
         self.assertFalse(settings.LIVENESS_ENABLED)
 
     @override_settings(LIVENESS_ENABLED=False)
-    def test_off_records_on_the_match_alone_and_never_asks_for_a_turn(self):
+    def test_off_opens_the_panel_on_the_match_alone_and_records_nothing(self):
         response, turn = self.scan()
         body = response.json()
-        self.assertEqual(body["kind"], "check_in")
-        self.assertNotIn("token", body)
+        self.assertTrue(body["match"])
+        self.assertIn("panel", body)
+        self.assertTrue(body["token"])
         self.assertNotIn("direction", body)
         turn.assert_not_called()
-        self.assertEqual(AttendanceRecord.objects.count(), 1)
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
 
     @override_settings(LIVENESS_ENABLED=True)
     def test_on_asks_for_the_turn_and_writes_nothing_yet(self):
@@ -1852,7 +1962,7 @@ class LivenessSwitchTests(TestCase):
     def test_no_page_mentions_a_turn_when_it_is_off(self):
         kiosk = self.client.get("/kiosk").content.decode()
         self.assertNotIn("Turn your head", kiosk)
-        self.assertIn("recorded automatically", kiosk)
+        self.assertIn("Nothing is recorded until you choose a punch and tap it.", kiosk)
         self.client.post("/login", {"username": self.employee.username,
                                     "password": "sara-test-pass"})
         me = self.client.get("/me").content.decode()
@@ -1860,8 +1970,11 @@ class LivenessSwitchTests(TestCase):
 
     @override_settings(LIVENESS_ENABLED=True)
     def test_the_kiosk_asks_for_the_turn_when_it_is_on(self):
-        kiosk = self.client.get("/kiosk").content.decode()
-        self.assertIn("Turn your head when asked", kiosk)
+        # The ask itself comes from the scan, in words the page keeps; the page must not
+        # promise that a scan records on its own.
+        source = (pathlib.Path(settings.BASE_DIR).parent / "web" / "attendance" / "static"
+                  / "js" / "kiosk.js").read_text()
+        self.assertIn("Turn your head to your", source)
 
     @override_settings(LIVENESS_ENABLED=False)
     def test_health_reports_the_mode(self):
@@ -1874,7 +1987,7 @@ class TurnWatchTests(TestCase):
 
     Judging the turn is its own request so the page can say "Turn seen, checking..." the
     moment it lands, and so a missed turn can invite another try instead of repeating one
-    prompt forever. Nothing is written until /api/record.
+    prompt forever. Nothing is written until the person chooses a punch.
     """
 
     def setUp(self):
@@ -1908,7 +2021,8 @@ class TurnWatchTests(TestCase):
         watched = self.watch(data["token"], {"turn": True, "seen": 14})
         self.assertTrue(watched.json()["turn"])
         self.assertEqual(AttendanceRecord.objects.count(), 0)
-        recorded = post_json(self.client, "/api/record", {"token": watched.json()["token"]})
+        recorded = post_json(self.client, "/api/punch",
+                             {"token": watched.json()["token"], "kind": "check_in"})
         self.assertEqual(recorded.status_code, 200)
         self.assertEqual(recorded.json()["kind"], "check_in")
         self.assertEqual(AttendanceRecord.objects.count(), 1)
@@ -1936,14 +2050,14 @@ class TurnWatchTests(TestCase):
 
     def test_a_token_this_server_did_not_mint_is_refused(self):
         self.assertEqual(post_json(self.client, "/api/turn", {"token": "nope", "frames": FRAMES}).status_code, 400)
-        self.assertEqual(post_json(self.client, "/api/record", {"token": "nope"}).status_code, 400)
+        self.assertEqual(post_json(self.client, "/api/punch", {"token": "nope", "kind": "check_in"}).status_code, 400)
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
     def test_a_token_signed_for_something_else_is_refused(self):
         from django.core import signing
 
         other = signing.dumps({"employee_id": self.employee.id, "score": 0.9}, salt="not-liveness")
-        self.assertEqual(post_json(self.client, "/api/record", {"token": other}).status_code, 400)
+        self.assertEqual(post_json(self.client, "/api/punch", {"token": other, "kind": "check_in"}).status_code, 400)
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 
     def test_a_disabled_employee_cannot_be_recorded_from_a_pass(self):
@@ -1951,7 +2065,7 @@ class TurnWatchTests(TestCase):
         passed = self.watch(data["token"], {"turn": True}).json()["token"]
         self.employee.active = False
         self.employee.save(update_fields=["active"])
-        recorded = post_json(self.client, "/api/record", {"token": passed})
+        recorded = post_json(self.client, "/api/punch", {"token": passed, "kind": "check_in"})
         self.assertEqual(recorded.json()["reason"], "inactive")
         self.assertEqual(AttendanceRecord.objects.count(), 0)
 

@@ -14,20 +14,47 @@
     </div>
   </header>
 
-  <main class="kiosk-stage">
-    <div class="camera-frame" id="camera-frame">
+  <main class="kiosk-grid">
+    <section class="kiosk-cam" id="camera-frame">
+      <div class="kiosk-cam-chip" id="match-chip" hidden><span class="dot"></span>Face matched</div>
       <video id="video" autoplay playsinline muted></video>
       <div class="camera-vignette"></div>
       <div class="face-guide" id="face-guide"></div>
       <div class="camera-status" id="camera-status" data-state="idle">Camera off</div>
-    </div>
-    <p class="kiosk-hint" id="hint">Starting the camera, then stand in front of it. {% if liveness %}Follow the instruction on screen.{% else %}Check-in, break and check-out are recorded automatically.{% endif %}</p>
+      <div class="kiosk-confidence" id="confidence" hidden></div>
+    </section>
+
+    <aside class="kiosk-panel" id="punch-panel" hidden>
+      <div class="panel-person">
+        <span class="avatar avatar-xl" id="panel-initials"></span>
+        <div>
+          <div class="panel-name" id="panel-name"></div>
+          <div class="panel-date" id="panel-date"></div>
+        </div>
+      </div>
+      <div class="panel-state">
+        <span class="badge" id="panel-badge"><span class="dot"></span><span id="panel-badge-text"></span></span>
+        <span class="panel-state-line" id="panel-state-line"></span>
+      </div>
+      <button class="punch-primary" id="punch-primary" type="button" hidden></button>
+      <div class="punch-secondary" id="punch-secondary"></div>
+      <p class="panel-note" id="panel-note"></p>
+      <div class="panel-rows">
+        <div class="row-between"><span class="k">Shift today</span><span class="v num" id="panel-shift"></span></div>
+        <div class="row-between"><span class="k">Break window</span><span class="v num" id="panel-break"></span></div>
+      </div>
+    </aside>
+
+    <aside class="kiosk-panel kiosk-panel-idle" id="punch-idle">
+      <div class="panel-idle">
+        <div class="panel-idle-title">Stand in front of the camera</div>
+        <p>Your name comes up here. Nothing is recorded until you choose a punch and tap it.</p>
+      </div>
+    </aside>
   </main>
 
   <footer class="kiosk-bar kiosk-foot">
-    <div class="step"><span class="n">1</span>Stand in the frame</div>
-    <div class="step"><span class="n">2</span>Look straight ahead</div>
-    <div class="step"><span class="n">3</span>{% if liveness %}Turn your head when asked{% else %}Checked in, you can go{% endif %}</div>
+    <span class="kiosk-notyou" id="panel-hint">Not you? Step back and the panel resets on its own.</span>
     <div class="kiosk-actions">
       <span class="kiosk-cam" id="cam-chip" hidden><span class="dot"></span>Camera on <span aria-hidden="true">&middot;</span> stops after 2 min idle</span>
       <button class="kiosk-ghost" id="start-camera" type="button" hidden><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/></svg>Start camera</button>
@@ -37,13 +64,43 @@
   </footer>
 </div>
 
-<div class="result-overlay" id="result" hidden>
-  <div class="result-card" id="result-card">
-    <div class="result-avatar" id="result-avatar"></div>
-    <h2 id="result-title"></h2>
-    <p class="result-line" id="result-line"></p>
-    <p class="result-meta" id="result-meta"></p>
+<div class="sheet-overlay" id="guard" hidden>
+  <div class="guard-card" role="dialog" aria-modal="true" aria-labelledby="guard-title">
+    <div class="guard-head">
+      <span class="avatar avatar-xl" id="guard-initials"></span>
+      <div>
+        <h2 id="guard-title"></h2>
+        <p class="guard-sub" id="guard-sub"></p>
+      </div>
+    </div>
+    <p class="guard-body" id="guard-body"></p>
+    <div class="guard-chip" id="guard-chip"></div>
+    <div class="guard-actions">
+      <button class="btn btn-lg" id="guard-cancel" type="button"></button>
+      <button class="btn btn-lg btn-danger" id="guard-confirm" type="button"></button>
+    </div>
+    <p class="guard-foot" id="guard-foot"></p>
+  </div>
+</div>
+
+<div class="sheet-overlay" id="receipt" hidden>
+  <div class="receipt-card" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
+    <div class="receipt-head">
+      <span class="avatar avatar-xl" id="receipt-initials"></span>
+      <div>
+        <h2 id="receipt-title"></h2>
+        <p class="receipt-sub" id="receipt-sub"></p>
+      </div>
+    </div>
+    <div class="receipt-time" id="receipt-time"></div>
+    <p class="receipt-line" id="receipt-line"></p>
+    <div class="receipt-actions">
+      <button class="btn btn-2 btn-lg" id="receipt-undo" type="button">Undo</button>
+      <button class="btn btn-lg" id="receipt-done" type="button">Done</button>
+    </div>
+    <p class="receipt-count" id="receipt-count"></p>
+    <p class="receipt-foot">If you walk away before undoing it, open My attendance and press Fix on this punch.</p>
   </div>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/scanner.js' %}"></script><script src="{% static 'js/kiosk.js' %}"></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/scanner.js' %}"></script><script src="{% static 'js/punch.js' %}"></script><script src="{% static 'js/kiosk.js' %}"></script>{% endblock %}

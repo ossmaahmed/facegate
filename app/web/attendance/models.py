@@ -99,12 +99,31 @@ class AttendanceRecord(models.Model):
     # The kinds that mean "this person is on the premises right now".
     INSIDE_KINDS = (CHECK_IN, BREAK_END)
 
+    # Who said this punch was a check-in and not a break. The kiosk and the employee's
+    # own page both ask the person; a fix is written by the owner's approval.
+    SOURCE_KIOSK = "kiosk"
+    SOURCE_ME = "me"
+    SOURCE_FIX = "fix"
+    SOURCES = [
+        (SOURCE_KIOSK, "Kiosk"),
+        (SOURCE_ME, "My attendance"),
+        (SOURCE_FIX, "Approved fix"),
+    ]
+
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="records")
+    # The kind is never worked out from the clock: the person picks it and it is stored.
     kind = models.CharField(max_length=12, choices=KINDS)
     recorded_at = models.DateTimeField(db_index=True)
     score = models.FloatField()
     is_late = models.BooleanField(default=False)
     late_minutes = models.PositiveSmallIntegerField(default=0)
+    source = models.CharField(max_length=8, choices=SOURCES, default=SOURCE_KIOSK)
+    # A punch the owner replaced through an approved fix keeps its row: it is marked void
+    # so it stops counting, and the correction points back at it.
+    voided = models.BooleanField(default=False)
+    corrects = models.ForeignKey(
+        "self", null=True, blank=True, on_delete=models.SET_NULL, related_name="corrections"
+    )
 
     # The schedule in force at scan time. An old day keeps the hours it was measured
     # against even after the schedule is edited.
@@ -125,6 +144,58 @@ class AttendanceRecord(models.Model):
         db_table = "attendance_records"
         ordering = ["recorded_at"]
         indexes = [models.Index(fields=["employee", "recorded_at"], name="attendance_emp_time_idx")]
+
+
+class FixRequest(models.Model):
+    """An employee asking the owner to correct one of their punches.
+
+    Nothing is rewritten when it is asked for: the owner decides, and approving writes a
+    correction that points back at the original punch, which stays visible.
+    """
+
+    NOT_MINE = "not_mine"
+    WRONG_TIME = "wrong_time"
+    WRONG_TYPE = "wrong_type"
+    REASONS = [
+        (NOT_MINE, "It should not be here"),
+        (WRONG_TIME, "The time is wrong"),
+        (WRONG_TYPE, "It should be a break"),
+    ]
+
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    STATUSES = [
+        (PENDING, "Pending"),
+        (APPROVED, "Approved"),
+        (REJECTED, "Rejected"),
+    ]
+
+    employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="fix_requests")
+    punch = models.ForeignKey(
+        AttendanceRecord, on_delete=models.PROTECT, related_name="fix_requests"
+    )
+    reason = models.CharField(max_length=12, choices=REASONS)
+    note = models.CharField(max_length=200, blank=True)
+    status = models.CharField(max_length=10, choices=STATUSES, default=PENDING)
+    requested_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decided_by = models.CharField(max_length=120, blank=True)
+    # What the owner decided to write instead: a new kind, a new clock time, or both.
+    fixed_kind = models.CharField(max_length=12, blank=True, default="", choices=AttendanceRecord.KINDS)
+    fixed_time = models.TimeField(null=True, blank=True)
+    correction = models.ForeignKey(
+        AttendanceRecord, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="fix_approvals",
+    )
+
+    class Meta:
+        db_table = "fix_requests"
+        ordering = ["-requested_at"]
+        indexes = [models.Index(fields=["status", "requested_at"], name="fix_status_time_idx")]
+
+    def __str__(self):
+        return f"{self.employee.name} {self.punch_id} ({self.reason}, {self.status})"
 
 
 class AuditLog(models.Model):

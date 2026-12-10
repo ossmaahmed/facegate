@@ -27,7 +27,7 @@ from .auth import (
     next_url,
     remember_employee,
 )
-from .models import Employee
+from .models import AttendanceRecord, Employee, FixRequest
 from .services import (
     audit,
     break_label,
@@ -47,7 +47,16 @@ from .services import (
     leave_rows,
     month_summary,
     owner_week_summary,
-    record_attendance,
+    punch_panel,
+    punch_receipt,
+    punch_rows,
+    punch_state,
+    record_punch,
+    request_fix,
+    undo_punch,
+    UNDO_SECONDS,
+    decide_fix,
+    fix_request_rows,
     remove_photo,
     rename_employee,
     request_leave,
@@ -270,6 +279,8 @@ def admin_dashboard(request):
         "employees": employee_rows(),
         "leave_requests": leave_rows(pending_only=True),
         "leave_recent": leave_recent_rows(),
+        "fix_requests": fix_request_rows(pending_only=True),
+        "fix_decided": fix_request_rows(answered_only=True)[:6],
         "today": today.isoformat(),
         "admin_username": settings.ADMIN_USERNAME,
     })
@@ -408,16 +419,20 @@ def me_page(request):
         "summary": summary,
         "leave_requests": employee_leave_rows(employee),
         "today": employee_today(employee),
+        "panel": punch_panel(employee),
+        "punches": punch_rows(employee),
+        "fix_reasons": FixRequest.REASONS,
         "today_iso": timezone.localdate().isoformat(),
         "initials": "".join(part[0] for part in employee.name.split()[:2]).upper(),
     })
 
 
 LIVENESS_TOKEN_SALT = "facegate-liveness"
+UNDO_SALT = "facegate-undo"
 TURN_PASS_SALT = "facegate-turn-pass"
-# Long enough to walk from the camera to the record call, short enough that a pass cannot
-# be replayed later.
-TURN_PASS_MAX_AGE = 30
+# Long enough for the person to read the panel and choose a punch, short enough that a
+# pass cannot be replayed later. Nothing is recorded until they choose.
+TURN_PASS_MAX_AGE = 120
 TURN_WORDS = {
     "left": "Turn your head to your left.",
     "right": "Turn your head to your right.",
@@ -536,9 +551,34 @@ def _burst_frames(data):
     return frames
 
 
-def _record_response(request, employee_id, score):
-    """Write the scan for a face that has already been matched and proved live."""
-    # A signed-in employee can only record their own attendance.
+def _punch_token(employee_id, score):
+    """Proof that this server matched that face a moment ago, for the punch call."""
+    return _pass_token(employee_id, score)
+
+
+def _undo_token(record):
+    """A one-punch, one-minute permission to take a punch back."""
+    return signing.dumps(
+        {"record_id": record.id, "employee_id": record.employee_id},
+        salt=UNDO_SALT,
+    )
+
+
+def _read_undo_token(token):
+    if not isinstance(token, str) or not token:
+        return None, None
+    try:
+        data = signing.loads(token, salt=UNDO_SALT, max_age=UNDO_SECONDS)
+    except signing.BadSignature:
+        return None, None
+    try:
+        return int(data["record_id"]), int(data["employee_id"])
+    except (KeyError, TypeError, ValueError):
+        return None, None
+
+
+def _identity_response(request, employee_id, score):
+    """The face is known: hand back who it is and what they can do. Nothing is written."""
     me = current_employee(request)
     if me is not None and me.id != employee_id:
         audit("verify_wrong_employee", request, employee=me, detail=str(employee_id))
@@ -547,67 +587,20 @@ def _record_response(request, employee_id, score):
             "reason": "not_you",
             "message": "That is not the face on this account.",
         })
-    name = None
-    employee = Employee.objects.filter(id=employee_id).first()
-    if employee is not None:
-        name = employee.name
-    record, status = record_attendance(employee_id, score)
-    if record is None and status == "done":
-        audit("verify_refused", request, employee=employee, detail="already checked out")
-        return JsonResponse({
-            "match": True,
-            "refused": True,
-            "reason": "done",
-            "employee_id": employee_id,
-            "name": name,
-            "message": "You are done for the day. See you tomorrow.",
-        })
-    if record is None and status == "too_early":
-        payload = schedule_payload(timezone.localdate())
-        earliest = earliest_check_in(payload)
-        audit("verify_too_early", request, detail=str(employee_id))
-        return JsonResponse({
-            "match": False,
-            "reason": "too_early",
-            "name": name,
-            "shift_start": _clock(payload.get("shift_start")),
-            "earliest": _clock(earliest),
-            "message": (
-                f"Your shift starts at {_clock(payload.get('shift_start'))}. "
-                f"Check-in opens at {_clock(earliest)}, {settings.CHECKIN_EARLY_MINUTES} minutes before."
-            ),
-        })
-    if record is None and status == "rest_day":
-        audit("verify_rest_day", request, detail=str(employee_id))
-        return JsonResponse({
-            "match": True,
-            "refused": True,
-            "reason": "rest_day",
-            "employee_id": employee_id,
-            "name": name,
-            "message": "Today is a rest day, so nothing was recorded.",
-        })
-    if record is None:
+    employee = Employee.objects.filter(
+        id=employee_id, active=True, deleted_at__isnull=True
+    ).first()
+    if employee is None:
         audit("verify_inactive", request, detail=str(employee_id))
-        return JsonResponse({"match": False, "reason": "inactive", "name": name})
-    local = timezone.localtime(record.recorded_at)
-    audit(
-        "verify_duplicate" if status == "duplicate" else "verify_match",
-        request,
-        employee=record.employee,
-        detail=f"{record.kind} score={score}",
-    )
+        return JsonResponse({"match": False, "reason": "inactive"})
+    audit("verify_match", request, employee=employee, detail=f"score={score}")
     return JsonResponse({
         "match": True,
-        "duplicate": status == "duplicate",
-        "employee_id": record.employee_id,
-        "name": record.employee.name,
-        "kind": record.kind,
-        "time": local.strftime("%H:%M"),
-        "date": local.strftime("%Y-%m-%d"),
-        "late": record.is_late,
-        "late_minutes": record.late_minutes,
+        "employee_id": employee.id,
+        "name": employee.name,
         "score": score,
+        "token": _punch_token(employee.id, score),
+        "panel": punch_panel(employee),
     })
 
 
@@ -624,6 +617,8 @@ def api_me_today(request):
     today = employee_today(employee)
     detail = today["detail"]
     return JsonResponse({
+        "panel": punch_panel(employee),
+        "punches": punch_rows(employee),
         "shift": today["shift"],
         "break_window": today["break_window"] or "",
         "reminder": today["reminder"] or "",
@@ -660,11 +655,9 @@ def api_verify(request):
         employee_id = result.get("employee_id")
         score = _score_of(result)
         if not settings.LIVENESS_ENABLED:
-            # Liveness is switched off: a matched face records the scan on its own, exactly
-            # the way the app worked before the turn existed. That also means a photo of a
-            # registered employee can check in, which is why it is off only for local use
-            # until the turn is settled.
-            return _record_response(request, employee_id, score)
+            # Liveness is switched off: the matched face opens the punch panel. Nothing is
+            # recorded until the person picks a punch and taps it.
+            return _identity_response(request, employee_id, score)
         # The face is known. A printed photo and a phone screen show a still face, so the
         # scan only counts once a burst shows the head turning the way this page asked.
         # The direction is drawn here, at random, and travels inside the token so the
@@ -729,33 +722,188 @@ def api_turn(request):
             "message": (note or TURN_WORDS[direction]),
         })
     audit("turn_ok", request, detail=f"{employee_id} {direction}")
+    employee = Employee.objects.filter(
+        id=employee_id, active=True, deleted_at__isnull=True
+    ).first()
     return JsonResponse({
         "turn": True,
         "direction": direction,
         "seen": report.get("seen"),
         "best_turn": report.get("best_turn"),
         "needed": report.get("needed"),
+        "name": employee.name if employee else "",
         "token": _pass_token(employee_id, score),
+        "panel": punch_panel(employee) if employee else None,
     })
 
 
 @require_POST
-def api_record(request):
-    """Record the scan once a burst passed the head-turn check.
+def api_panel(request):
+    """The punch panel for the face this token belongs to, after a punch or on demand."""
+    data = _json_body(request)
+    employee_id, score = _read_pass_token((data or {}).get("token"))
+    if employee_id is None:
+        return JsonResponse({"reason": "expired",
+                             "message": "That check took too long. Try again."}, status=400)
+    employee = Employee.objects.filter(
+        id=employee_id, active=True, deleted_at__isnull=True
+    ).first()
+    if employee is None:
+        return JsonResponse({"reason": "inactive"}, status=403)
+    return JsonResponse({
+        "ok": True,
+        "token": _pass_token(employee_id, score),
+        "panel": punch_panel(employee),
+    })
 
-    The token here is the pass /api/turn hands out, not the challenge /api/verify does:
-    the challenge alone proves the face matched, not that anybody turned.
+
+@require_POST
+def api_punch(request):
+    """Record the punch the person chose.
+
+    The token proves the face that was just matched. `kind` is the punch they picked, and
+    `confirm` says they answered the question the server asked about it.
     """
     data = _json_body(request)
     employee_id, score = _read_pass_token((data or {}).get("token"))
     if employee_id is None:
+        return JsonResponse({"reason": "expired",
+                             "message": "That check took too long. Try again."}, status=400)
+    kind = (data or {}).get("kind")
+    confirm = bool((data or {}).get("confirm"))
+    source = (AttendanceRecord.SOURCE_ME if current_employee(request) is not None
+              else AttendanceRecord.SOURCE_KIOSK)
+    record, status, extra = record_punch(employee_id, kind, score, source=source, confirm=confirm)
+    employee = Employee.objects.filter(id=employee_id).first()
+    if status is None:
+        audit("punch", request, employee=employee,
+              detail=f"{record.kind} {timezone.localtime(record.recorded_at):%H:%M}")
+        receipt = punch_receipt(record)
         return JsonResponse({
-            "match": False,
-            "reason": "expired",
-            "message": "That check took too long. Try again.",
-        }, status=400)
-    return _record_response(request, employee_id, score)
+            "ok": True,
+            "receipt": receipt,
+            # The same facts at the top level: the receipt card and anything else that
+            # reads a punch do not have to dig for them.
+            "kind": receipt["kind"],
+            "time": receipt["time"],
+            "employee_id": record.employee_id,
+            "name": record.employee.name,
+            "late": receipt["late"],
+            "late_minutes": receipt["late_minutes"],
+            "undo_token": _undo_token(record),
+            "panel": punch_panel(record.employee),
+        })
+    if status == "confirm":
+        return JsonResponse({
+            "ok": False,
+            "confirm": True,
+            "kind": kind,
+            "guard": extra.get("guard") or {},
+        })
+    if status == "too_early":
+        audit("punch_too_early", request, employee=employee, detail=kind or "")
+        return JsonResponse({
+            "ok": False,
+            "reason": "too_early",
+            "name": employee.name if employee else "",
+            "shift_start": extra.get("shift_start", ""),
+            "earliest": extra.get("earliest", ""),
+            "message": extra.get("message", "Check-in is not open yet."),
+        })
+    if status == "rest_day":
+        audit("punch_rest_day", request, employee=employee, detail=kind or "")
+        return JsonResponse({
+            "ok": False,
+            "reason": "rest_day",
+            "name": employee.name if employee else "",
+            "message": "Today is a rest day, so nothing was recorded.",
+        })
+    if status == "inactive":
+        return JsonResponse({"ok": False, "reason": "inactive",
+                             "message": "That account is disabled, so nothing was recorded."})
+    if status == "unknown_kind":
+        return JsonResponse({"ok": False, "reason": "unknown_kind",
+                             "message": "That punch is not one we know."}, status=400)
+    audit("punch_refused", request, employee=employee, detail=f"{kind} {extra.get('message', '')}")
+    return JsonResponse({
+        "ok": False,
+        "reason": "not_now",
+        "name": employee.name if employee else "",
+        "message": extra.get("message", "That punch cannot be recorded now."),
+        "panel": punch_panel(employee) if employee else None,
+    })
 
+
+@require_POST
+def api_punch_undo(request):
+    """Take back the punch the receipt is still offering to undo."""
+    data = _json_body(request)
+    record_id, employee_id = _read_undo_token((data or {}).get("token"))
+    if record_id is None:
+        return JsonResponse({"ok": False, "reason": "expired",
+                             "message": "The undo window has closed. Press Fix on the punch instead."},
+                            status=400)
+    record, status = undo_punch(employee_id, record_id)
+    employee = Employee.objects.filter(id=employee_id).first()
+    if status == "expired":
+        return JsonResponse({"ok": False, "reason": "expired",
+                             "message": "The undo window has closed. Press Fix on the punch instead."},
+                            status=400)
+    if status is not None:
+        return JsonResponse({"ok": False, "reason": status,
+                             "message": "That punch cannot be taken back."}, status=400)
+    audit("punch_undo", request, employee=employee, detail=str(record_id))
+    return JsonResponse({
+        "ok": True,
+        "panel": punch_panel(record.employee),
+        "message": "That punch was taken back. Nothing was recorded.",
+    })
+
+
+@require_POST
+@employee_api
+def api_me_fix(request):
+    """The employee asks the owner to correct one of their punches."""
+    employee = current_employee(request)
+    data = _json_body(request)
+    fix, problem = request_fix(employee, (data or {}).get("punch_id"),
+                               (data or {}).get("reason"), (data or {}).get("note", ""))
+    if problem:
+        return JsonResponse({"ok": False, "message": problem}, status=400)
+    audit("fix_requested", request, employee=employee,
+          detail=f"{fix.punch_id} {fix.reason}")
+    return JsonResponse({"ok": True, "fix_id": fix.id,
+                         "message": "Sent to the owner. The punch stays as it is until they answer."})
+
+
+@require_GET
+@admin_api
+def api_fix_requests(request):
+    return JsonResponse({"ok": True, "requests": fix_request_rows(pending_only=True),
+                         "decided": fix_request_rows(answered_only=True)[:12]})
+
+
+@require_POST
+@admin_api
+def api_fix_decide(request, fix_id):
+    data = _json_body(request)
+    approve = bool((data or {}).get("approve"))
+    fixed_kind = (data or {}).get("kind") or ""
+    fixed_time = None
+    raw_time = (data or {}).get("time")
+    if isinstance(raw_time, str) and raw_time:
+        try:
+            fixed_time = dt.datetime.strptime(raw_time, "%H:%M").time()
+        except ValueError:
+            return JsonResponse({"ok": False, "message": "That time is not HH:MM."}, status=400)
+    fix, problem = decide_fix(fix_id, approve, settings.ADMIN_USERNAME, fixed_kind, fixed_time)
+    if problem:
+        return JsonResponse({"ok": False, "message": problem}, status=400)
+    audit("fix_approved" if approve else "fix_rejected", request, employee=fix.employee,
+          detail=f"{fix.id} {fix.reason}")
+    return JsonResponse({"ok": True, "requests": fix_request_rows(pending_only=True),
+                         "message": ("The correction was written and the original punch is kept."
+                                     if approve else "The request was rejected.")})
 
 
 @require_POST

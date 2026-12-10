@@ -1,7 +1,8 @@
-/* My attendance: scan from this device, then stop and offer Scan again. */
+/* My attendance: choose your punch, fix a punch that came out wrong, ask for a day off.
 
-/* The week's date box: picking a day loads that day's week. The hidden submit button in
-   the form still does the job when JavaScript is off. */
+   The punch buttons work on this page because you signed in with your own password. The
+   camera is there for anyone who prefers to confirm with their face: a scan then hands the
+   same buttons a face token, and nothing is recorded until a button is tapped. */
 (function () {
   const jump = document.getElementById('week-jump');
   if (!jump) return;
@@ -14,21 +15,15 @@
 })();
 
 (function () {
-  const { postJSON } = window.FaceGate;
+  const { postJSON, getJSON } = window.FaceGate;
   const statusEl = document.getElementById('camera-status');
   const startBtn = document.getElementById('start-camera');
   const stopBtn = document.getElementById('stop-camera');
   const scanBtn = document.getElementById('scan-now');
-  const againBtn = document.getElementById('scan-again');
   const chip = document.getElementById('cam-chip');
-  const nextStep = document.querySelector('.tp-hint');
-
-  const VERBS = {
-    check_in: 'Checked in',
-    break_start: 'Break started',
-    break_end: 'Break ended',
-    check_out: 'Checked out',
-  };
+  const nextStep = document.getElementById('today-next');
+  const msgEl = document.getElementById('punch-msg');
+  const listEl = document.getElementById('punch-list');
 
   function setButtons(running) {
     startBtn.hidden = running;
@@ -37,10 +32,7 @@
     chip.hidden = !running;
   }
 
-  // The result line has to survive the stop that follows it, so it is kept here and
-  // painted again once the camera has finished shutting down.
   let lastLine = { text: 'Camera off', state: 'idle' };
-  // One turn watch at a time, so two scans in flight cannot talk over each other.
   let watching = false;
 
   function say(text, state) {
@@ -49,6 +41,15 @@
     statusEl.textContent = lastLine.text;
     statusEl.dataset.state = lastLine.state;
   }
+
+  function message(text) {
+    if (msgEl) msgEl.textContent = text || '';
+  }
+
+  const punch = window.FaceGatePunch.create({
+    onPanel: (panel) => { if (nextStep && panel.note) nextStep.textContent = panel.note; },
+    onMessage: message,
+  });
 
   const scanner = window.FaceGateScanner.mount({
     video: document.getElementById('video'),
@@ -59,12 +60,10 @@
       setButtons(on);
       if (!on) {
         if (reason === 'result') {
-          say(lastLine.text, lastLine.state); // the camera stopped because the scan landed
+          say(lastLine.text, lastLine.state);
           return;
         }
         if (state === 'error') {
-          // The real reason, not a blank "Camera off": a refused permission and a camera
-          // another program is holding look like nothing at all otherwise.
           say('Camera unavailable', 'error');
           if (nextStep) nextStep.textContent = 'The camera could not start: ' + (reason || 'unknown reason') + '.';
           return;
@@ -78,148 +77,235 @@
   });
 
   function handle(response, data) {
-      if (!response) {
-        say('Camera or network error', 'error');
-        return;
-      }
-      if (response.status === 401) {
-        window.location = '/login?next=/me';
-        return;
-      }
-      if (response.ok && data.match && !data.refused) {
-        const verb = VERBS[data.kind] || 'Recorded';
-        say(data.duplicate ? 'Already recorded at ' + data.time : verb + ' at ' + data.time, 'ok');
-        if (nextStep) {
-          nextStep.textContent = data.duplicate
-            ? 'Nothing changed. Your last scan was a moment ago.'
-            : 'Recorded. Reload to see the day update.';
-        }
-        againBtn.hidden = false;
-        againBtn.focus();
-        return;
-      }
-      if (response.ok && data.refused) {
-        say('Done for today', 'warn');
-        if (nextStep) nextStep.textContent = data.message || 'You are done for the day. See you tomorrow.';
-        againBtn.hidden = false;
-        return;
-      }
-      if (data.reason === 'not_you') {
-        say('Not your account', 'warn');
-        if (nextStep) nextStep.textContent = data.message || 'That is not the face on this account.';
-        againBtn.hidden = false;
-        return;
-      }
-      if (data.reason === 'turn_needed') {
-        watchTurn(data.token, data.direction);
-        return;
-      }
-      if (data.reason === 'too_early') {
-        say('Too early to check in', 'warn');
-        if (nextStep) nextStep.textContent = data.message || 'Check-in is not open yet.';
-        againBtn.hidden = false;
-        return;
-      }
-      if (data.reason === 'inactive') {
-        say('Account disabled', 'warn');
-        if (nextStep) nextStep.textContent = 'This account is disabled, so nothing was recorded.';
-        return;
-      }
-      if (response.status === 502 || data.reason === 'face_service_down') {
-        say('Face service unavailable', 'error');
-        return;
-      }
-      say('Looking for a face', 'idle');
+    if (!response) {
+      say('Camera or network error', 'error');
+      return;
+    }
+    if (response.status === 401) {
+      window.location = '/login?next=/me';
+      return;
+    }
+    if (response.ok && data.match && data.panel) {
+      punch.setToken(data.token);
+      punch.show(data.panel);
+      say('Face matched', 'ok');
+      message('Face matched. Choose the punch you mean.');
+      return;
+    }
+    if (data.reason === 'not_you') {
+      say('Not your account', 'warn');
+      message(data.message || 'That is not the face on this account.');
+      return;
+    }
+    if (data.reason === 'turn_needed') {
+      watchTurn(data.token, data.direction);
+      return;
+    }
+    if (response.status === 502 || data.reason === 'face_service_down') {
+      say('Face service unavailable', 'error');
+      return;
+    }
+    say('Looking for a face', 'idle');
   }
 
-  /* The face is known, only the turn is missing. Say what to do at each step and ask
-     again instead of repeating the same prompt. */
   function watchTurn(token, direction) {
     if (watching) return;
     scanner.pause(true);
     const ask = 'Turn your head to your ' + (direction === 'left' ? 'left' : 'right') + '.';
     say('Turn your head', 'warn');
-    if (nextStep) nextStep.textContent = ask + ' A printed photo cannot turn.';
+    message(ask + ' A printed photo cannot turn.');
     if (!token) return;
     watching = true;
     scanner.watchTurn(token, direction, {
       tries: 2,
       onTrying: (attempt) => {
         say('Watching for the turn', 'warn');
-        if (nextStep) nextStep.textContent = attempt === 1 ? ask : 'One more time: ' + ask;
+        message(attempt === 1 ? ask : 'One more time: ' + ask);
       },
-      onTurned: () => {
-        say('Turn seen, checking...', 'ok');
-        if (nextStep) nextStep.textContent = 'Turn seen, checking...';
-      },
-      onMiss: (attempt, tries, data) => {
+      onTurned: () => say('Turn seen, checking...', 'ok'),
+      onMiss: () => {
         say("Didn't catch the turn", 'warn');
-        // Words, not the measurements: the numbers belong in the log, not in front of the
-        // person being checked.
-        if (nextStep) nextStep.textContent = 'Turn your head a little further and hold it for a moment.';
+        message('Turn your head a little further and hold it for a moment.');
       },
       onGiveUp: (last) => {
         say('No turn seen', 'warn');
-        if (nextStep) {
-          nextStep.textContent = (last && last.reason === 'frozen')
-            ? 'The camera sees no movement. Stand in the oval, check the light, then press Scan now.'
-            : 'No turn seen. Press Scan now to try again.';
-        }
-        againBtn.hidden = false;
+        message((last && last.reason === 'frozen')
+          ? 'The camera sees no movement. Stand in the oval, check the light, then press Scan now.'
+          : 'No turn seen. Press Scan now to try again.');
       },
       onStopped: () => {
         say('Camera off', 'idle');
-        if (nextStep) nextStep.textContent = 'The camera stopped. Press Start camera to try again.';
+        message('The camera stopped. Press Start camera to try again.');
       },
       onError: (err) => {
         const expired = err && err.reason === 'expired';
         say(expired ? 'Starting again' : 'Camera or network error', expired ? 'warn' : 'error');
-        if (nextStep && expired) nextStep.textContent = 'That check took too long, so it restarted. Look at the camera.';
       },
       onResult: (response, data) => {
-        if (response && response.ok) handle(response, data);
-        scanner.stop('result');
+        if (response && response.ok && data.turn && data.panel) {
+          punch.setToken(data.token);
+          punch.show(data.panel);
+          say('Face matched', 'ok');
+          message('Face matched. Choose the punch you mean.');
+        }
       },
       onDone: () => { watching = false; scanner.pause(false); },
     });
   }
 
-  // Leave requests: the employee asks, the owner decides.
+  /* ---------- today's punches ---------- */
+
+  function escapeText(value) {
+    const div = document.createElement('div');
+    div.textContent = value == null ? '' : String(value);
+    return div.innerHTML;
+  }
+
+  function renderPunches(rows) {
+    if (!listEl) return;
+    const items = (rows || []).map((row) => {
+      const voided = row.voided
+        ? ' <span class="punch-void">replaced</span>' : '';
+      const meta = row.fix_status === 'pending'
+        ? 'Waiting for the owner to answer'
+        : (row.meta || '');
+      const right = row.fix_status === 'pending'
+        ? '<span class="badge badge-warn"><span class="dot"></span>Waiting</span>'
+        : (row.voided ? ''
+          : '<button class="punch-fix" type="button" data-fix="' + row.id + '" data-when="'
+            + escapeText(row.time) + '" data-kind="' + escapeText(row.kind) + '">Fix</button>');
+      return '<div class="punch-item' + (row.voided ? ' is-void' : '') + '" data-punch="' + row.id + '">'
+        + '<div class="punch-time num">' + escapeText(row.time) + '</div>'
+        + '<div class="punch-what"><div class="punch-label">' + escapeText(row.label) + voided
+        + '</div><div class="punch-meta">' + escapeText(meta) + '</div></div>'
+        + '<div class="spacer"></div>' + right + '</div>';
+    });
+    if (!items.length) items.push('<div class="feed-empty">Nothing recorded yet today.</div>');
+    const primary = document.getElementById('punch-primary');
+    const nextLabel = primary && !primary.hidden ? primary.querySelector('span').textContent : '';
+    items.push('<div class="punch-item is-empty"><div class="punch-time num">--:--</div>'
+      + '<div class="punch-what"><div class="punch-label">Not recorded yet</div>'
+      + '<div class="punch-meta">' + (nextLabel ? escapeText(nextLabel) + ' when you are ready.'
+        : 'Nothing more to record today.') + '</div></div></div>');
+    listEl.innerHTML = items.join('');
+  }
+
+  async function refreshToday() {
+    let res;
+    try {
+      res = await getJSON('/api/me/today');
+    } catch (err) {
+      return;
+    }
+    if (!res || !res.ok || !res.data || typeof res.data !== 'object') return;
+    const data = res.data;
+    const line = document.getElementById('today-line');
+    if (line && data.shift) {
+      line.textContent = 'Your shift ' + data.shift
+        + (data.break_window ? ', break ' + data.break_window : '');
+    }
+    const paint = (id, value) => {
+      const el = document.getElementById(id);
+      if (el && typeof value === 'string' && value.trim()) el.textContent = value;
+    };
+    paint('today-break', data.break_window);
+    paint('today-break-taken', data.break_taken);
+    paint('today-check-out', data.check_out);
+    paint('today-net', data.net);
+    const reminder = document.getElementById('today-reminder');
+    if (reminder) {
+      reminder.textContent = data.reminder || '';
+      reminder.hidden = !data.reminder;
+    }
+    if (data.panel) punch.show(data.panel);
+    renderPunches(data.punches);
+  }
+
+  /* ---------- Fix sheet ---------- */
+
+  const sheet = document.getElementById('fix-sheet');
+  const fixForm = document.getElementById('fix-form');
+  const fixSub = document.getElementById('fix-sub');
+  const fixMsg = document.getElementById('fix-msg');
+  const fixCancel = document.getElementById('fix-cancel');
+  let fixPunchId = null;
+
+  function openFix(id, when, kind) {
+    fixPunchId = id;
+    if (fixSub) fixSub.textContent = (kind ? kind.replace('_', ' ') : 'Punch') + ' at ' + when + ' · ' + new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+    if (fixMsg) fixMsg.textContent = '';
+    if (sheet) sheet.hidden = false;
+  }
+
+  function closeFix() {
+    if (sheet) sheet.hidden = true;
+    fixPunchId = null;
+  }
+
+  if (listEl) {
+    listEl.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-fix]');
+      if (btn) openFix(btn.dataset.fix, btn.dataset.when, btn.dataset.kind);
+    });
+  }
+  if (fixCancel) fixCancel.addEventListener('click', closeFix);
+  if (fixForm) {
+    fixForm.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (!fixPunchId) return;
+      const chosen = fixForm.querySelector('input[name=reason]:checked');
+      const note = document.getElementById('fix-note');
+      const send = document.getElementById('fix-send');
+      if (send) send.disabled = true;
+      const res = await postJSON('/api/me/fix', {
+        punch_id: fixPunchId, reason: chosen ? chosen.value : '',
+        note: note ? note.value : '',
+      });
+      const data = (res && res.data) || {};
+      if (!res || !res.ok || !data.ok) {
+        if (fixMsg) fixMsg.textContent = data.message || 'That could not be sent.';
+        if (send) send.disabled = false;
+        return;
+      }
+      closeFix();
+      if (note) note.value = '';
+      message(data.message || 'Sent to the owner.');
+      refreshToday();
+    });
+  }
+
+  /* ---------- leave requests (unchanged behaviour) ---------- */
+
   const leaveForm = document.getElementById('leave-form');
   if (leaveForm) {
     leaveForm.addEventListener('submit', async (event) => {
       event.preventDefault();
       const dayInput = document.getElementById('leave-day');
       const noteInput = document.getElementById('leave-note');
-      const message = document.getElementById('leave-msg');
+      const leaveMessage = document.getElementById('leave-msg');
       const submit = document.getElementById('leave-submit');
       const day = dayInput ? dayInput.value : '';
       if (!day) {
-        if (message) message.textContent = 'Pick a day first.';
+        if (leaveMessage) leaveMessage.textContent = 'Pick a day first.';
         return;
       }
       submit.disabled = true;
       try {
         const res = await postJSON('/api/leave', { day: day, note: noteInput ? noteInput.value : '' });
         if (res.status === 401) { window.location = '/login?next=/me'; return; }
-        // Only a real success reloads: an HTML answer (a redirect to the sign-in page,
-        // say) is not a saved leave request.
         if (!res.ok || !res.data || !res.data.ok) {
-          if (message) message.textContent = (res.data && res.data.message) || 'That day could not be asked for.';
+          if (leaveMessage) leaveMessage.textContent = (res.data && res.data.message) || 'That day could not be asked for.';
           submit.disabled = false;
           return;
         }
         window.location.reload();
       } catch (err) {
-        if (message) message.textContent = 'Network error. Nothing was sent.';
+        if (leaveMessage) leaveMessage.textContent = 'Network error. Nothing was sent.';
         submit.disabled = false;
       }
     });
   }
 
-  /* A request that is still waiting can be changed or taken back. Both answer the same
-     way as asking does, so a redirect to the sign-in page is caught as a 401 and not
-     mistaken for a save. Answered requests are records: the buttons are not on them. */
   const leaveList = document.getElementById('leave-list');
   if (leaveList) {
     const leaveMsg = document.getElementById('leave-msg');
@@ -315,55 +401,6 @@
     });
   }
 
-  /* The hours on this page come from the admin's saved schedule, and the schedule is read
-     live on every request. So a change the admin saves shows up here on its own: the page
-     asks again every ten seconds, and immediately when the tab comes back into view,
-     instead of leaving the employee with stale numbers until they reload or sign in. */
-  const todayLine = document.getElementById('today-line');
-  const todayShift = document.getElementById('today-shift');
-  const todayBreak = document.getElementById('today-break');
-  const todayBreakTaken = document.getElementById('today-break-taken');
-  const todayCheckOut = document.getElementById('today-check-out');
-  const todayNet = document.getElementById('today-net');
-  const todayNext = document.getElementById('today-next');
-  const todayReminder = document.getElementById('today-reminder');
-
-  /* The panel is painted by the server first. A repaint only ever replaces a value with
-     a real one: an empty field in a partial or failed answer leaves what is on screen
-     alone rather than blanking the row. */
-  function paint(el, value) {
-    if (!el || typeof value !== 'string') return;
-    const text = value.trim();
-    if (!text) return;
-    el.textContent = text;
-  }
-
-  async function refreshToday() {
-    let res;
-    try {
-      res = await window.FaceGate.getJSON('/api/me/today');
-    } catch (err) {
-      return; // a network blip leaves the page as it is
-    }
-    if (!res || !res.ok || !res.data || typeof res.data !== 'object') return;
-    const data = res.data;
-    if (todayLine && data.shift) {
-      todayLine.textContent = 'Your shift ' + data.shift
-        + (data.break_window ? ', break ' + data.break_window : '');
-    }
-    paint(todayShift, data.shift);
-    paint(todayBreak, data.break_window);
-    paint(todayBreakTaken, data.break_taken);
-    paint(todayCheckOut, data.check_out);
-    paint(todayNet, data.net);
-    paint(todayNext, data.next_step);
-    if (todayReminder) {
-      const reminder = data.reminder || '';
-      todayReminder.textContent = reminder;
-      todayReminder.hidden = !reminder;
-    }
-  }
-
   setInterval(refreshToday, 10000);
   window.addEventListener('focus', refreshToday);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
@@ -371,7 +408,8 @@
   startBtn.addEventListener('click', () => scanner.start());
   stopBtn.addEventListener('click', () => scanner.stop('manual'));
   scanBtn.addEventListener('click', () => scanner.scan());
-  againBtn.addEventListener('click', () => window.location.reload());
+  const againBtn = document.getElementById('scan-again');
+  if (againBtn) againBtn.addEventListener('click', () => { message(''); scanner.start(); });
 
   setButtons(false);
   say('Camera off', 'idle');

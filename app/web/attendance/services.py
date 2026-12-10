@@ -7,7 +7,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from . import face_client
-from .models import AttendanceRecord, AuditLog, Employee, LeaveRequest, Schedule
+from .models import AttendanceRecord, AuditLog, Employee, FixRequest, LeaveRequest, Schedule
 
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 MONTHS = [
@@ -326,7 +326,12 @@ def sign_in_problem(username, password):
 
 # ---------- scanning ----------
 
-def _in_break_window(local_time, payload):
+def in_break_window(local_time, payload):
+    """Whether the clock is inside the configured break window.
+
+    Only ever used to decide what to say. The window never decides what a punch means:
+    that is the person's choice and it is stored with the punch.
+    """
     if not payload or not payload.get("break_start") or not payload.get("break_end"):
         return False
     return payload["break_start"] <= local_time.time() < payload["break_end"]
@@ -357,38 +362,6 @@ def _before_check_in(payload, local_now):
     return local_now.time() < earliest
 
 
-def classify_scan(last, local_now, payload, break_taken=False):
-    """What this scan means, worked out on the server.
-
-    Returns (kind, reason). kind is None when the scan is refused and reason says why:
-    "too_early" before check-in opens, "done" after the day's check-out. Four scans make
-    a day: check-in, break start, break end, check-out, and the break has to sit inside
-    the configured break window and happens once.
-    """
-    if payload and payload.get("working_day") is False:
-        # The admin defines the rest days, so a scan on one records nothing: there is no
-        # shift to be early for, late for, or inside.
-        return None, "rest_day"
-    if last is None:
-        earliest = earliest_check_in(payload)
-        if payload and payload.get("working_day") and earliest is not None and local_now.time() < earliest:
-            return None, "too_early"
-        return AttendanceRecord.CHECK_IN, None
-    if last.kind == AttendanceRecord.CHECK_OUT:
-        return None, "done"
-    if last.kind == AttendanceRecord.BREAK_START:
-        # Ending a break is always accepted: a break that ran past the window is recorded
-        # as it really was and flagged, never quietly capped.
-        return AttendanceRecord.BREAK_END, None
-    if last.kind == AttendanceRecord.BREAK_END:
-        return AttendanceRecord.CHECK_OUT, None
-    if not break_taken and _in_break_window(local_now, payload):
-        return AttendanceRecord.BREAK_START, None
-    # A second scan inside the window after the one break of the day is the check-out,
-    # not another break.
-    return AttendanceRecord.CHECK_OUT, None
-
-
 def late_for(local_now, payload):
     """Minutes late against shift start plus grace, or 0 when on time."""
     if not payload or not payload.get("working_day") or not payload.get("shift_start"):
@@ -403,38 +376,342 @@ def late_for(local_now, payload):
     return max(1, int((naive_now - cutoff).total_seconds() // 60))
 
 
-def record_attendance(employee_id, score):
-    """Record a scan. Returns (record, status).
+# ---------- punches ----------
+#
+# A punch has one meaning and the person gives it: check in, start break, end break,
+# check out. The face only says who is standing there. Nothing here reads the clock to
+# decide what a punch was, and nothing is written without the person choosing it.
 
-    status is None, "duplicate", "inactive", "too_early", "rest_day" or "done". Nothing is
-    written for the last five: a scan inside the cooldown keeps the previous record, a scan
-    before check-in opens is refused, a scan on a day the admin set as a rest day is
-    refused, and a scan after the day's check-out is refused.
+PUNCH_LABELS = {
+    AttendanceRecord.CHECK_IN: "Check in",
+    AttendanceRecord.BREAK_START: "Start break",
+    AttendanceRecord.BREAK_END: "End break",
+    AttendanceRecord.CHECK_OUT: "Check out",
+}
+PUNCH_VERBS = {
+    AttendanceRecord.CHECK_IN: "Checked in",
+    AttendanceRecord.BREAK_START: "Break started",
+    AttendanceRecord.BREAK_END: "Break ended",
+    AttendanceRecord.CHECK_OUT: "Checked out",
+}
+# A check-out this soon after the check-in ends a day that has only just started, so it is
+# asked about rather than recorded.
+SHORT_DAY_MINUTES = 30
+# A break shorter than this is almost always a mistap, so ending it is asked about.
+SHORT_BREAK_MINUTES = 2
+# Undo stays open for this long after a punch.
+UNDO_SECONDS = 60
+
+
+def day_records(employee, day=None, include_voided=False):
+    """One employee's punches for one day, in order, voided ones left out by default."""
+    day = day or timezone.localdate()
+    start, end = day_bounds(day)
+    qs = AttendanceRecord.objects.filter(
+        employee=employee, recorded_at__gte=start, recorded_at__lt=end
+    )
+    if not include_voided:
+        qs = qs.filter(voided=False)
+    return list(qs.order_by("recorded_at"))
+
+
+def punch_state(employee, day=None):
+    """Where the day stands, read from the punches themselves."""
+    recs = day_records(employee, day)
+    by_kind = {}
+    for record in recs:
+        by_kind.setdefault(record.kind, record)
+    last = recs[-1] if recs else None
+    check_in = by_kind.get(AttendanceRecord.CHECK_IN)
+    check_out = by_kind.get(AttendanceRecord.CHECK_OUT)
+    return {
+        "records": recs,
+        "count": len(recs),
+        "check_in": check_in,
+        "break_start": by_kind.get(AttendanceRecord.BREAK_START),
+        "break_end": by_kind.get(AttendanceRecord.BREAK_END),
+        "check_out": check_out,
+        "on_break": bool(last is not None and last.kind == AttendanceRecord.BREAK_START),
+        "checked_in": bool(check_in is not None and check_out is None),
+        "break_taken": AttendanceRecord.BREAK_START in by_kind,
+        "done": check_out is not None,
+        "last": last,
+    }
+
+
+def _minutes_between(earlier, later):
+    return int((later - earlier).total_seconds() // 60)
+
+
+def _punch_badge(state, payload):
+    if state["done"]:
+        return "Day complete", "ok"
+    if state["on_break"]:
+        return "On break", "info"
+    if state["checked_in"]:
+        return "Checked in", "ok"
+    if payload and payload.get("working_day") is False:
+        return "Rest day", "rest"
+    return "Not checked in yet", "muted"
+
+
+def _punch_state_line(state, payload, local_now):
+    """One plain sentence: what the day looks like right now."""
+    if state["done"]:
+        return f"You checked out at {_fmt(state['check_out'].recorded_at)}. Your day is complete."
+    if state["on_break"]:
+        window = break_label(payload)
+        return (f"On break since {_fmt(state['break_start'].recorded_at)}. "
+                + (f"Your break window is {window}." if window else "Take your time."))
+    if state["checked_in"]:
+        line = f"Checked in at {_fmt(state['check_in'].recorded_at)}."
+        if state["break_taken"]:
+            return line + " Your break is behind you."
+        window = break_label(payload)
+        if window:
+            return line + f" Your break window is {window}."
+        return line
+    if payload and payload.get("working_day") is False:
+        return "Today is a rest day. You can still record a punch if you work it."
+    if payload and payload.get("shift_start"):
+        return f"Not checked in yet. Shift starts {_fmt_time(payload['shift_start'])}."
+    return "Not checked in yet."
+
+
+def _punch_primary(state, payload, local_now):
+    """The one action that fits the day right now, or None when there is nothing left."""
+    if state["done"]:
+        return None
+    if state["on_break"]:
+        return AttendanceRecord.BREAK_END
+    if not state["checked_in"]:
+        return AttendanceRecord.CHECK_IN
+    if not state["break_taken"] and in_break_window(local_now, payload):
+        return AttendanceRecord.BREAK_START
+    return AttendanceRecord.CHECK_OUT
+
+
+def _punch_secondary(state, payload, primary):
+    """The other actions that make sense today, in the order they usually happen.
+
+    Every action that could apply is offered beside the highlighted one, even one that is
+    out of order: the server asks a question before recording those, so the person is never
+    stopped by a missing button.
     """
+    kinds = []
+    if not state["checked_in"] and not state["done"]:
+        kinds.append(AttendanceRecord.CHECK_IN)
+    if not state["done"] and not state["break_taken"] and not state["on_break"]:
+        kinds.append(AttendanceRecord.BREAK_START)
+    if state["on_break"]:
+        kinds.append(AttendanceRecord.BREAK_END)
+    if not state["done"]:
+        kinds.append(AttendanceRecord.CHECK_OUT)
+    seen = []
+    for kind in kinds:
+        if kind != primary and kind not in seen:
+            seen.append(kind)
+    return seen
+
+
+def _punch_note(state, payload, primary):
+    """The line under the buttons that explains why one of them is the big one."""
+    if primary is None:
+        return "Nothing more to record today. Every punch is on this page."
+    if primary == AttendanceRecord.CHECK_IN:
+        return ("Check in is highlighted because your day has not started. The other "
+                "actions are still there if you need them. Nothing is saved until you tap.")
+    if primary == AttendanceRecord.BREAK_END:
+        return "End break is highlighted because you are on break. Nothing is saved until you tap."
+    if primary == AttendanceRecord.BREAK_START:
+        return ("Start break is highlighted because your break window is open. Check out is "
+                "there if you are leaving. Nothing is saved until you tap.")
+    return ("Check out is highlighted because your day is still open. Start break is there "
+            "if you have not taken yours. Nothing is saved until you tap.")
+
+
+def punch_panel(employee, day=None, payload=None):
+    """Everything the kiosk and the employee page need to show one person's next punch."""
+    day = day or timezone.localdate()
+    local_now = timezone.localtime()
+    payload = payload or schedule_payload(day)
+    state = punch_state(employee, day)
+    primary = _punch_primary(state, payload, local_now)
+    badge, badge_kind = _punch_badge(state, payload)
+    secondary = _punch_secondary(state, payload, primary)
+    return {
+        "employee_id": employee.id,
+        "name": employee.name,
+        "initials": _initials(employee.name),
+        "date_label": date_label(day),
+        "badge": badge,
+        "badge_kind": badge_kind,
+        "state_line": _punch_state_line(state, payload, local_now),
+        "primary": ({"kind": primary, "label": PUNCH_LABELS[primary]} if primary else None),
+        "secondary": [{"kind": kind, "label": PUNCH_LABELS[kind]} for kind in secondary],
+        "note": _punch_note(state, payload, primary),
+        "shift": shift_label(payload),
+        "break_window": break_label(payload) or "",
+        "working_day": bool(payload.get("working_day")),
+        "done": state["done"],
+        "on_break": state["on_break"],
+        "checked_in": state["checked_in"],
+        "break_taken": state["break_taken"],
+        "check_in": _fmt(state["check_in"].recorded_at) if state["check_in"] else "",
+        "check_out": _fmt(state["check_out"].recorded_at) if state["check_out"] else "",
+    }
+
+
+def punch_guard(kind, state, payload, local_now):
+    """The question to ask before an out-of-order or absurdly close action, or None.
+
+    Returning a question never writes anything: the page shows it, and only a second call
+    that says "yes, I meant it" records the punch.
+    """
+    if kind == AttendanceRecord.CHECK_OUT and state["check_in"] is not None:
+        minutes = max(0, _minutes_between(state["check_in"].recorded_at, timezone.now()))
+        if minutes < SHORT_DAY_MINUTES:
+            shift_end = _fmt_time(payload.get("shift_end")) if payload else ""
+            ago = "1 minute" if minutes == 1 else f"{minutes} minutes"
+            return {
+                "title": "Check out now?",
+                "body": (f"You checked in at {_fmt(state['check_in'].recorded_at)}. That was {ago} "
+                         f"ago" + (f", and your shift ends at {shift_end}." if shift_end else ".")),
+                "chip": f"Checking out now records a {_duration(minutes * 60)} day.",
+                "confirm": "Check out anyway",
+                "cancel": "Stay checked in",
+                "footnote": ("Nothing changes until you pick one. This question appears whenever a "
+                             "check-out would end a day that has only just started."),
+            }
+    if kind == AttendanceRecord.BREAK_START and state["check_in"] is None:
+        return {
+            "title": "Start a break without checking in?",
+            "body": "You have not checked in today, so there is no day for the break to sit in.",
+            "chip": "The break is recorded, but nothing is counted until you check in.",
+            "confirm": "Start the break anyway",
+            "cancel": "Check in first",
+            "footnote": "Nothing changes until you pick one.",
+        }
+    if kind == AttendanceRecord.BREAK_END and state["break_start"] is not None:
+        minutes = max(0, _minutes_between(state["break_start"].recorded_at, timezone.now()))
+        if minutes < SHORT_BREAK_MINUTES:
+            ago = "1 minute" if minutes == 1 else f"{minutes} minutes"
+            return {
+                "title": "End the break now?",
+                "body": f"You started your break at {_fmt(state['break_start'].recorded_at)}, {ago} ago.",
+                "chip": f"That records a {_duration(minutes * 60)} break.",
+                "confirm": "End it anyway",
+                "cancel": "Stay on break",
+                "footnote": "Nothing changes until you pick one.",
+            }
+    return None
+
+
+def punch_receipt(record, now=None):
+    """What the person sees after a punch landed: the time, the verdict, and the undo."""
+    now = now or timezone.now()
+    local = timezone.localtime(record.recorded_at)
+    payload = {
+        "working_day": True,
+        "shift_start": record.shift_start,
+        "shift_end": record.shift_end,
+        "break_start": record.break_start,
+        "break_end": record.break_end,
+    }
+    if record.kind == AttendanceRecord.CHECK_IN:
+        if record.is_late:
+            line = f"Late by {record.late_minutes} min. Your shift started at {_fmt_time(record.shift_start)}."
+        else:
+            line = f"On time. Your shift runs {shift_label(payload)}."
+    elif record.kind == AttendanceRecord.BREAK_START:
+        window = break_label(payload)
+        line = f"Break started. Your break window is {window}." if window else "Break started."
+    elif record.kind == AttendanceRecord.BREAK_END:
+        minutes = None
+        started = AttendanceRecord.objects.filter(
+            employee=record.employee, kind=AttendanceRecord.BREAK_START,
+            recorded_at__lt=record.recorded_at, recorded_at__gte=record.recorded_at - dt.timedelta(hours=12),
+        ).order_by("-recorded_at").first()
+        if started is not None:
+            minutes = max(0, _minutes_between(started.recorded_at, record.recorded_at))
+        line = f"Break ended. That break was {minutes} min." if minutes is not None else "Break ended."
+    else:
+        state = punch_state(record.employee, timezone.localtime(record.recorded_at).date())
+        facts = _day_facts(state["records"], now, False, record.shift_end)
+        line = f"Checked out. Your day comes to {_duration(facts['net_seconds'])}."
+    seconds_left = max(0, UNDO_SECONDS - int((now - record.recorded_at).total_seconds()))
+    return {
+        "record_id": record.id,
+        "kind": record.kind,
+        "verb": PUNCH_VERBS[record.kind],
+        "time": local.strftime("%H:%M"),
+        "date_label": date_label(local.date()),
+        "line": line,
+        "late": record.is_late,
+        "late_minutes": record.late_minutes,
+        "undo_seconds": seconds_left,
+        "name": record.employee.name,
+        "initials": _initials(record.employee.name),
+    }
+
+
+def _punch_now_conflict(kind, state):
+    """Why this action cannot be recorded at all, in words, or None."""
+    if state["done"]:
+        return ("Your day is already closed at "
+                f"{_fmt(state['check_out'].recorded_at)}. Nothing more to record today.")
+    if kind == AttendanceRecord.CHECK_IN and state["check_in"] is not None:
+        return (f"You are already checked in since {_fmt(state['check_in'].recorded_at)}. "
+                "Take your break or check out instead.")
+    if kind == AttendanceRecord.BREAK_START and state["break_taken"]:
+        start = state["break_start"]
+        end = state["break_end"]
+        when = (f"{_fmt(start.recorded_at)} - {_fmt(end.recorded_at)}" if end is not None
+                else f"from {_fmt(start.recorded_at)}")
+        return f"You already took your break today ({when}). One break a day."
+    if kind == AttendanceRecord.BREAK_END and not state["on_break"]:
+        return "You are not on a break right now, so there is nothing to end."
+    if kind == AttendanceRecord.CHECK_OUT and state["check_in"] is None:
+        return "You have not checked in today, so there is nothing to check out of."
+    return None
+
+
+def record_punch(employee_id, kind, score, source=AttendanceRecord.SOURCE_KIOSK, confirm=False):
+    """Record one punch of the kind the person chose.
+
+    Returns (record, status, extra). status is None when it was written; otherwise
+    "rest_day", "too_early", "inactive", "unknown_kind", "not_now" (with a message in
+    extra) or "confirm" (with the question in extra, nothing written).
+    """
+    if kind not in PUNCH_LABELS:
+        return None, "unknown_kind", {}
     now = timezone.now()
     local_now = timezone.localtime(now)
-    start, end = day_bounds(local_now.date())
     payload = schedule_payload(local_now.date())
     with transaction.atomic():
         employee = Employee.objects.select_for_update().filter(id=employee_id).first()
         if employee is None or not employee.active or employee.deleted_at is not None:
-            return None, "inactive"
-        today = list(
-            AttendanceRecord.objects.filter(
-                employee=employee, recorded_at__gte=start, recorded_at__lt=end
-            ).order_by("recorded_at")
-        )
-        last = today[-1] if today else None
-        if last is not None:
-            age = (now - last.recorded_at).total_seconds()
-            if age < settings.ATTENDANCE_COOLDOWN_SECONDS:
-                return last, "duplicate"
-        kind, reason = classify_scan(
-            last, local_now, payload,
-            break_taken=any(r.kind == AttendanceRecord.BREAK_START for r in today),
-        )
-        if reason:
-            return None, reason
+            return None, "inactive", {}
+        if payload and payload.get("working_day") is False:
+            return None, "rest_day", {}
+        if kind == AttendanceRecord.CHECK_IN:
+            earliest = earliest_check_in(payload)
+            if earliest is not None and local_now.time() < earliest:
+                return None, "too_early", {
+                    "shift_start": _clock(payload.get("shift_start")),
+                    "earliest": _clock(earliest),
+                    "message": (
+                        f"Your shift starts at {_clock(payload.get('shift_start'))}. "
+                        f"Check-in opens at {_clock(earliest)}, {settings.CHECKIN_EARLY_MINUTES} minutes before."
+                    ),
+                }
+        state = punch_state(employee, local_now.date())
+        conflict = _punch_now_conflict(kind, state)
+        if conflict is not None:
+            return None, "not_now", {"message": conflict}
+        guard = punch_guard(kind, state, payload, local_now)
+        if guard is not None and not confirm:
+            return None, "confirm", {"guard": guard, "kind": kind}
         minutes = late_for(local_now, payload) if kind == AttendanceRecord.CHECK_IN else 0
         record = AttendanceRecord.objects.create(
             employee=employee,
@@ -443,12 +720,35 @@ def record_attendance(employee_id, score):
             score=score,
             is_late=minutes > 0,
             late_minutes=minutes,
+            source=source,
             shift_start=payload["shift_start"],
             shift_end=payload["shift_end"],
             break_start=payload["break_start"],
             break_end=payload["break_end"],
             grace_minutes=payload["grace_minutes"],
         )
+    return record, None, {}
+
+
+def undo_punch(employee_id, record_id, now=None):
+    """Take back a punch inside its undo window. The only removal the app allows."""
+    now = now or timezone.now()
+    record = AttendanceRecord.objects.filter(
+        id=record_id, employee_id=employee_id, voided=False
+    ).first()
+    if record is None:
+        return None, "missing"
+    if record.source == AttendanceRecord.SOURCE_FIX:
+        return None, "fix"
+    if (now - record.recorded_at).total_seconds() > UNDO_SECONDS:
+        return None, "expired"
+    employee = record.employee
+    record_id = record.id
+    record.delete()
+    # Django clears the primary key on delete; the caller still needs to name the punch it
+    # took back, and the panel it repaints is the same employee's.
+    record.id = record_id
+    record.employee = employee
     return record, None
 
 
@@ -457,69 +757,37 @@ def _aware(day, clock):
     return timezone.make_aware(dt.datetime.combine(day, clock))
 
 
-def close_unfinished(day=None):
-    """End what a day leaves open: a break past its window, and a check-out nobody made.
+def flag_unfinished(day=None):
+    """Mark the days that broke a rule. Nothing is ever written on the person's behalf.
 
-    There is no background worker in this app, so the tidying happens when a day is read.
-    A break that was never ended is closed at the break window end and flagged. A missing
-    check-out is only closed for the employee when the owner has turned
-    AUTO_CLOSE_MISSING_CHECKOUT on, because closing someone's day is their decision.
+    A break nobody ended is flagged on the break itself once its window has passed, so the
+    owner can see it. No punch is invented here: the app never closes a break or a day for
+    somebody, because a punch is only ever the person's own.
     """
     day = day or timezone.localdate()
-    if day > timezone.localdate():
+    if day > timezone.localtime().date():
         return 0
     start, end = day_bounds(day)
     now = timezone.now()
     changed = 0
-    by_employee = {}
     for record in AttendanceRecord.objects.filter(
-        recorded_at__gte=start, recorded_at__lt=end
+        recorded_at__gte=start, recorded_at__lt=end, kind=AttendanceRecord.BREAK_START,
+        voided=False,
     ).order_by("recorded_at"):
-        by_employee.setdefault(record.employee_id, []).append(record)
-    for employee_id, recs in by_employee.items():
-        break_start, break_end = _break_range(recs)
-        if break_start is not None and break_end is None and break_start.break_end:
-            window_end = _aware(day, break_start.break_end)
-            if now >= window_end:
-                AttendanceRecord.objects.create(
-                    employee_id=employee_id,
-                    kind=AttendanceRecord.BREAK_END,
-                    recorded_at=window_end,
-                    score=0.0,
-                    flag=AttendanceRecord.FLAG_BREAK_NOT_ENDED,
-                    shift_start=break_start.shift_start,
-                    shift_end=break_start.shift_end,
-                    break_start=break_start.break_start,
-                    break_end=break_start.break_end,
-                    grace_minutes=break_start.grace_minutes,
-                )
-                changed += 1
-                recs = list(AttendanceRecord.objects.filter(
-                    employee_id=employee_id, recorded_at__gte=start, recorded_at__lt=end
-                ).order_by("recorded_at"))
-        first = recs[0]
-        last = recs[-1]
-        if settings.AUTO_CLOSE_MISSING_CHECKOUT and first.shift_end and last.kind in AttendanceRecord.INSIDE_KINDS:
-            close_at = _aware(day, first.shift_end) + dt.timedelta(minutes=settings.AUTO_CLOSE_AFTER_MINUTES)
-            if now >= close_at:
-                AttendanceRecord.objects.create(
-                    employee_id=employee_id,
-                    kind=AttendanceRecord.CHECK_OUT,
-                    recorded_at=close_at,
-                    score=0.0,
-                    flag=AttendanceRecord.FLAG_NO_CHECK_OUT,
-                    flag_minutes=settings.AUTO_CLOSE_AFTER_MINUTES,
-                    shift_start=first.shift_start,
-                    shift_end=first.shift_end,
-                    break_start=first.break_start,
-                    break_end=first.break_end,
-                    grace_minutes=first.grace_minutes,
-                )
-                changed += 1
+        ended = AttendanceRecord.objects.filter(
+            employee_id=record.employee_id, kind=AttendanceRecord.BREAK_END,
+            recorded_at__gt=record.recorded_at, recorded_at__lt=end, voided=False,
+        ).exists()
+        if ended or not record.break_end:
+            continue
+        window_end = _aware(day, record.break_end)
+        if now >= window_end and record.flag != AttendanceRecord.FLAG_BREAK_NOT_ENDED:
+            record.flag = AttendanceRecord.FLAG_BREAK_NOT_ENDED
+            record.flag_minutes = int((now - window_end).total_seconds() // 60)
+            record.save(update_fields=["flag", "flag_minutes"])
+            changed += 1
     return changed
 
-
-# ---------- reading a day back ----------
 
 def _worked(recs, now, live):
     """Time on the premises: check-in to break start, break end to check-out.
@@ -761,13 +1029,13 @@ def _activity(records, day):
 def day_summary(day=None):
     """Everything the dashboard needs for one local day, ready to serialise as JSON."""
     day = day or timezone.localdate()
-    close_unfinished(day)
+    flag_unfinished(day)
     start, end = day_bounds(day)
     now = timezone.now()
     live = day == timezone.localdate()
     payload = schedule_payload(day)
     records = list(
-        AttendanceRecord.objects.filter(recorded_at__gte=start, recorded_at__lt=end)
+        AttendanceRecord.objects.filter(recorded_at__gte=start, recorded_at__lt=end, voided=False)
         .select_related("employee")
         .order_by("recorded_at")
     )
@@ -1090,15 +1358,10 @@ def _day_status(facts, payload, day, today, live, leave_state=None, started_on=N
 def day_detail(employee, day, today=None):
     """One day, read from the snapshot on its records so old days keep their hours."""
     today = today or timezone.localdate()
-    # There is no background worker: a break nobody ended is closed the moment the day is
-    # read, here as well as on the dashboard.
-    close_unfinished(day)
+    # A break nobody ended is flagged when the day is read, never closed for them.
+    flag_unfinished(day)
     start, end = day_bounds(day)
-    recs = list(
-        AttendanceRecord.objects.filter(
-            employee=employee, recorded_at__gte=start, recorded_at__lt=end
-        ).order_by("recorded_at")
-    )
+    recs = day_records(employee, day)
     if recs:
         first = recs[0]
         # The record carries the hours that were in force when the scan happened;
@@ -1144,7 +1407,7 @@ def month_summary(employee, year=None, month=None, searched_day=None):
 
     recs = list(
         AttendanceRecord.objects.filter(
-            employee=employee, recorded_at__gte=start, recorded_at__lt=end
+            employee=employee, recorded_at__gte=start, recorded_at__lt=end, voided=False
         ).order_by("recorded_at")
     )
     by_day = {}
@@ -1254,12 +1517,15 @@ def employee_today(employee):
     today = timezone.localdate()
     detail = day_detail(employee, today)
     payload = schedule_payload(today)
+    reminders = [text for text in (break_reminder(detail, payload),
+                                   _checkout_reminder(detail, payload)) if text]
     return {
         "detail": detail,
         "shift": shift_label(payload),
         "break_window": break_label(payload),
         "next_step": _next_step(detail, payload),
-        "reminder": _checkout_reminder(detail, payload),
+        "reminder": " ".join(reminders) or None,
+        "punches": punch_rows(employee, today),
     }
 
 
@@ -1280,17 +1546,222 @@ def _checkout_reminder(detail, payload):
 
 
 def _next_step(detail, payload):
+    """What the person's next punch is likely to be, said plainly."""
     if not payload["working_day"]:
-        return "Today is a rest day. A scan still records, but the day is never counted absent."
+        return "Today is a rest day. A punch still records if you work it."
     if detail["records"] == 0:
-        return "Your next scan is your check-in."
+        return "Your next punch is your check-in."
     if detail["on_break"]:
-        return "Your next scan ends your break."
+        return "Your next punch ends your break."
     if detail["check_out"]:
-        return "Your day is complete. Nothing more to scan today."
-    if payload.get("break_start") and payload.get("break_end"):
-        return "Your next scan is your check-out. Inside the break window it starts or ends your break instead."
-    return "Your next scan is your check-out."
+        return "Your day is complete. Nothing more to punch today."
+    if not detail["break_start"]:
+        return "Your next punch is your break, or your check-out when you leave."
+    return "Your next punch is your check-out."
+
+
+def _clock(value):
+    """HH:MM for a time, or an empty string when there is none."""
+    return value.strftime("%H:%M") if value else ""
+
+
+def punch_rows(employee, day=None):
+    """Every punch of the day, in order, with what it meant and any fix on it."""
+    day = day or timezone.localdate()
+    recs = day_records(employee, day, include_voided=True)
+    pending = {
+        fix.punch_id: fix
+        for fix in FixRequest.objects.filter(employee=employee, punch__in=recs,
+                                             status=FixRequest.PENDING)
+    }
+    approved = {
+        fix.punch_id: fix
+        for fix in FixRequest.objects.filter(employee=employee, punch__in=recs,
+                                             status=FixRequest.APPROVED)
+    }
+    rows = []
+    for record in recs:
+        local = timezone.localtime(record.recorded_at)
+        meta = ""
+        if record.kind == AttendanceRecord.CHECK_IN:
+            if record.is_late:
+                meta = f"Late by {record.late_minutes} min"
+            else:
+                meta = "On time"
+            if record.shift_start and record.shift_end:
+                meta += f" · shift {_fmt_time(record.shift_start)} - {_fmt_time(record.shift_end)}"
+        elif record.kind == AttendanceRecord.BREAK_START:
+            window_end = record.break_end
+            if window_end and local.time() > window_end:
+                over = _minutes_between(
+                    _aware(local.date(), window_end), record.recorded_at
+                )
+                meta = f"{over} minutes after the break window closed"
+            elif record.break_start and local.time() < record.break_start:
+                early = _minutes_between(
+                    record.recorded_at, _aware(local.date(), record.break_start)
+                )
+                meta = f"{early} minutes before the break window opened"
+            else:
+                meta = "Inside the break window"
+        elif record.kind == AttendanceRecord.BREAK_END:
+            started = AttendanceRecord.objects.filter(
+                employee=employee, kind=AttendanceRecord.BREAK_START,
+                recorded_at__lt=record.recorded_at, voided=False,
+            ).order_by("-recorded_at").first()
+            if started is not None:
+                meta = f"Break lasted {_minutes_between(started.recorded_at, record.recorded_at)} min"
+            else:
+                meta = "Break ended"
+        else:
+            state = punch_state(employee, local.date())
+            facts = _day_facts(state["records"], timezone.now(), False, record.shift_end)
+            meta = f"Day {_duration(facts['net_seconds'])}"
+        fix = pending.get(record.id)
+        done = approved.get(record.id)
+        rows.append({
+            "id": record.id,
+            "kind": record.kind,
+            "label": PUNCH_VERBS[record.kind],
+            "time": local.strftime("%H:%M"),
+            "meta": meta,
+            "voided": record.voided,
+            "source": record.source,
+            "fix_status": (FixRequest.PENDING if fix else
+                           (FixRequest.APPROVED if done else None)),
+            "fix_id": fix.id if fix else (done.id if done else None),
+        })
+    return rows
+
+
+def fix_reason_label(reason):
+    return dict(FixRequest.REASONS).get(reason, reason)
+
+
+def request_fix(employee, punch_id, reason, note=""):
+    """Ask the owner to correct one punch. Nothing is changed here."""
+    if reason not in dict(FixRequest.REASONS):
+        return None, "That reason is not one we know."
+    punch = AttendanceRecord.objects.filter(
+        id=punch_id, employee=employee, voided=False
+    ).first()
+    if punch is None:
+        return None, "That punch is not on your day."
+    if FixRequest.objects.filter(punch=punch, status=FixRequest.PENDING).exists():
+        return None, "A fix for that punch is already waiting for the owner."
+    fix = FixRequest.objects.create(
+        employee=employee, punch=punch, reason=reason, note=(note or "")[:200]
+    )
+    return fix, None
+
+
+def fix_request_rows(pending_only=False, answered_only=False):
+    """The owner's list of asked-for corrections, newest first."""
+    qs = FixRequest.objects.select_related("employee", "punch").order_by("-requested_at")
+    if pending_only:
+        qs = qs.filter(status=FixRequest.PENDING)
+    if answered_only:
+        qs = qs.exclude(status=FixRequest.PENDING)
+    rows = []
+    for fix in qs:
+        local = timezone.localtime(fix.punch.recorded_at)
+        rows.append({
+            "id": fix.id,
+            "employee": fix.employee.name,
+            "initials": _initials(fix.employee.name),
+            "punch_time": local.strftime("%H:%M"),
+            "punch_day": date_label(local.date()),
+            "punch_kind": PUNCH_VERBS[fix.punch.kind],
+            "reason": fix.reason,
+            "reason_label": fix_reason_label(fix.reason),
+            "note": fix.note,
+            "status": fix.status,
+            "status_label": dict(FixRequest.STATUSES).get(fix.status, fix.status),
+            "asked": _fmt(fix.requested_at),
+            "decided": _fmt(fix.decided_at) if fix.decided_at else "",
+            "decided_by": fix.decided_by,
+            "fixed_kind": fix.fixed_kind,
+            "fixed_time": _fmt_time(fix.fixed_time) if fix.fixed_time else "",
+        })
+    return rows
+
+
+def decide_fix(fix_id, approve, decided_by="owner", fixed_kind="", fixed_time=None):
+    """Approve or reject one asked-for correction.
+
+    Approving never edits or deletes the original punch: it writes a correction that
+    points back at it, and the original stays on the record, marked as replaced.
+    """
+    fix = FixRequest.objects.select_related("punch", "employee").filter(id=fix_id).first()
+    if fix is None:
+        return None, "That request is not there any more."
+    if fix.status != FixRequest.PENDING:
+        return None, "That request was already answered."
+    now = timezone.now()
+    if not approve:
+        fix.status = FixRequest.REJECTED
+        fix.decided_at = now
+        fix.decided_by = decided_by
+        fix.save(update_fields=["status", "decided_at", "decided_by"])
+        return fix, None
+
+    punch = fix.punch
+    if punch.voided:
+        return None, "That punch was already replaced by an approved fix."
+    correction = None
+    if fix.reason == FixRequest.NOT_MINE:
+        punch.voided = True
+        punch.save(update_fields=["voided"])
+    else:
+        kind = fixed_kind if fixed_kind in PUNCH_LABELS else punch.kind
+        if fix.reason == FixRequest.WRONG_TYPE and kind == punch.kind:
+            kind = (AttendanceRecord.BREAK_START
+                    if punch.kind == AttendanceRecord.CHECK_OUT else AttendanceRecord.CHECK_IN)
+        when = punch.recorded_at
+        if fix.reason == FixRequest.WRONG_TIME and fixed_time:
+            local_day = timezone.localtime(punch.recorded_at).date()
+            when = timezone.make_aware(dt.datetime.combine(local_day, fixed_time))
+        correction = AttendanceRecord.objects.create(
+            employee=punch.employee,
+            kind=kind,
+            recorded_at=when,
+            score=punch.score,
+            source=AttendanceRecord.SOURCE_FIX,
+            corrects=punch,
+            shift_start=punch.shift_start,
+            shift_end=punch.shift_end,
+            break_start=punch.break_start,
+            break_end=punch.break_end,
+            grace_minutes=punch.grace_minutes,
+        )
+        punch.voided = True
+        punch.save(update_fields=["voided"])
+    fix.status = FixRequest.APPROVED
+    fix.decided_at = now
+    fix.decided_by = decided_by
+    fix.correction = correction
+    if correction is not None:
+        fix.fixed_kind = correction.kind
+        fix.fixed_time = timezone.localtime(correction.recorded_at).time()
+    fix.save(update_fields=["status", "decided_at", "decided_by", "correction",
+                            "fixed_kind", "fixed_time"])
+    return fix, None
+
+
+def break_reminder(detail, payload):
+    """The nudge about the break window. A reminder only: it never changes a punch."""
+    if not payload or not payload.get("working_day"):
+        return None
+    if not detail.get("check_in") or detail.get("check_out") or detail.get("break_start"):
+        return None
+    if not payload.get("break_start") or not payload.get("break_end"):
+        return None
+    now = timezone.localtime()
+    window_end = dt.datetime.combine(now.date(), payload["break_end"])
+    if now.replace(tzinfo=None) < window_end:
+        return None
+    return (f"Your break window closed at {_fmt_time(payload['break_end'])} and you have not "
+            "taken a break. Start it when you can, or check out if you are leaving.")
 
 
 def schedule_edit_rows():
@@ -1451,13 +1922,14 @@ def week_summary(employee, anchor=None, picked_day=None):
     if start > limit:
         start, end = _week_bounds(limit)
     for offset in range(7):
-        close_unfinished(start + dt.timedelta(days=offset))
+        flag_unfinished(start + dt.timedelta(days=offset))
     first_bound, _ = day_bounds(start)
     _, last_bound = day_bounds(end)
 
     records = list(
         AttendanceRecord.objects.filter(
-            employee=employee, recorded_at__gte=first_bound, recorded_at__lt=last_bound
+            employee=employee, recorded_at__gte=first_bound, recorded_at__lt=last_bound,
+            voided=False,
         ).order_by("recorded_at")
     )
     by_day = {}
@@ -1583,14 +2055,14 @@ def owner_week_summary(anchor=None):
     today = timezone.localdate()
     start, end = _week_bounds(anchor or today)
     for offset in range(7):
-        close_unfinished(start + dt.timedelta(days=offset))
+        flag_unfinished(start + dt.timedelta(days=offset))
     first_bound, _ = day_bounds(start)
     _, last_bound = day_bounds(end)
     now = timezone.now()
 
     records = list(
         AttendanceRecord.objects.filter(
-            recorded_at__gte=first_bound, recorded_at__lt=last_bound
+            recorded_at__gte=first_bound, recorded_at__lt=last_bound, voided=False,
         ).order_by("recorded_at")
     )
     by_person = {}

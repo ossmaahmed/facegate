@@ -235,6 +235,76 @@
 
         <section class="card">
           <div class="card-head">
+            <div class="card-title">Punch fixes</div>
+            <div class="spacer"></div>
+            <span class="card-sub" id="fix-count">{{ fix_requests|length }} waiting</span>
+          </div>
+          <div class="fix-list" id="fix-requests">
+            {% for fix in fix_requests %}
+            <div class="fix-item" data-fix-request="{{ fix.id }}" data-reason="{{ fix.reason }}" data-kind="{{ fix.punch_kind }}">
+              <div class="fix-item-head">
+                <span class="avatar">{{ fix.initials }}</span>
+                <div class="fix-item-id">
+                  <div class="n">{{ fix.employee }}</div>
+                  <div class="fix-meta">{{ fix.punch_kind }} at {{ fix.punch_time }} &middot; {{ fix.reason_label }}</div>
+                  {% if fix.note %}<div class="fix-note-text">&ldquo;{{ fix.note }}&rdquo;</div>{% endif %}
+                </div>
+                <div class="spacer"></div>
+                <span class="hint">asked {{ fix.asked }}</span>
+              </div>
+              {% if fix.reason == 'wrong_time' or fix.reason == 'wrong_type' %}
+              <div class="fix-edit">
+                {% if fix.reason == 'wrong_type' %}
+                <label class="fix-field">
+                  <span>Record it as</span>
+                  <select class="input input-sm" data-fix-kind>
+                    <option value="check_in">Check-in</option>
+                    <option value="break_start">Break start</option>
+                    <option value="break_end">Break end</option>
+                    <option value="check_out">Check-out</option>
+                  </select>
+                </label>
+                {% endif %}
+                {% if fix.reason == 'wrong_time' %}
+                <label class="fix-field">
+                  <span>The right time</span>
+                  <input class="input input-sm" type="time" data-fix-time value="{{ fix.punch_time }}">
+                </label>
+                {% endif %}
+              </div>
+              {% endif %}
+              <div class="fix-actions">
+                <button class="btn btn-sm" type="button" data-fix-approve="{{ fix.id }}">Approve</button>
+                <button class="btn btn-2 btn-sm" type="button" data-fix-reject="{{ fix.id }}">Reject</button>
+              </div>
+            </div>
+            {% empty %}
+            <div class="feed-empty">No punch fixes waiting.</div>
+            {% endfor %}
+          </div>
+          <div class="card-head">
+            <div class="card-title card-sub">Answered</div>
+          </div>
+          <div class="leave-list" id="fix-decided">
+            {% for fix in fix_decided %}
+            <div class="leave-item">
+              <span class="avatar">{{ fix.initials }}</span>
+              <div class="leave-id">
+                <div class="n">{{ fix.employee }}</div>
+                <div class="leave-meta">{{ fix.punch_kind }} at {{ fix.punch_time }} &middot; {{ fix.reason_label }}</div>
+              </div>
+              <div class="spacer"></div>
+              <span class="badge {% if fix.status == 'approved' %}badge-ok{% else %}badge-muted{% endif %}"><span class="dot"></span>{{ fix.status_label }}</span>
+            </div>
+            {% empty %}
+            <div class="feed-empty">No answers yet.</div>
+            {% endfor %}
+          </div>
+          <p class="hint" id="fix-msg" role="status"></p>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
             <div class="card-title">Leave requests</div>
             <div class="spacer"></div>
             <span class="card-sub" id="leave-count">{{ leave_requests|length }} waiting</span>
