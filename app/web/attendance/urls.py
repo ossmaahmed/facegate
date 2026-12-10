@@ -47,4 +47,6 @@ urlpatterns = [
     path("api/employees/<int:employee_id>/rename", views.api_rename),
     path("api/employees/<int:employee_id>/delete", views.api_delete),
     path("api/employees/<int:employee_id>/reset-password", views.api_reset_password),
+    path("api/employees/<int:employee_id>/enroll", views.api_employee_enroll),
+    path("api/employees/<int:employee_id>/photo", views.api_employee_photo),
 ]

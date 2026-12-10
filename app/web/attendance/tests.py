@@ -3,6 +3,7 @@
 Run inside the stack with `make test`, or locally with any Django settings module:
     python manage.py test attendance
 """
+import base64
 import datetime as dt
 import json
 import pathlib
@@ -2082,3 +2083,111 @@ class DefaultScheduleTests(TestCase):
         self.assertEqual((payload["shift_start"], payload["shift_end"]), (dt.time(9, 0), dt.time(17, 0)))
         self.assertEqual((payload["break_start"], payload["break_end"]), (dt.time(13, 0), dt.time(14, 0)))
         self.assertEqual(services.break_label(payload), "13:00 - 14:00")
+
+
+class VerifyBurstTests(TestCase):
+    """The whole burst goes to the face-service, so one blurred frame cannot decide it."""
+
+    def setUp(self):
+        self.client = Client()
+        self.today = timezone.localdate()
+        freeze_clock(self, at(self.today, 9, 0))
+        set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0)
+        self.employee, _ = make_employee()
+
+    def test_every_frame_of_the_burst_is_sent_for_matching(self):
+        frames = ["one", "two", "three", "four"]
+        with mock.patch("attendance.views.face_client.verify",
+                        return_value={"match": False, "reason": "no_match", "score": 0.2}) as verify:
+            post_json(self.client, "/api/verify", {"frames": frames})
+        self.assertEqual(verify.call_args[0][0], frames)
+
+
+
+class FacePhotoTests(TestCase):
+    """The stored face: enrolment keeps it, the owner can look at it and replace it."""
+
+    def setUp(self):
+        self.client = Client()
+        login_owner(self.client)
+        self.employee, self.password = make_employee("Sara Hassan")
+
+    def photo_url(self, employee=None):
+        return "/api/employees/%d/photo" % (employee or self.employee).id
+
+    def enroll_url(self, employee=None):
+        return "/api/employees/%d/enroll" % (employee or self.employee).id
+
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_enrolment_keeps_the_face_the_service_returned(self, enroll):
+        enroll.return_value = {"ok": True, "crop_b64": "Q1JPUA=="}
+        response = post_json(self.client, "/api/enroll", {"name": "Karim Mostafa", "image_b64": "AAAA"})
+        self.assertEqual(response.status_code, 200)
+        employee = Employee.objects.get(id=response.json()["employee_id"])
+        self.assertEqual(employee.photo, "data:image/jpeg;base64,Q1JPUA==")
+
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_a_blurred_photo_is_refused_with_a_plain_reason(self, enroll):
+        enroll.side_effect = face_client.FaceServiceError("blurry", status=422)
+        response = post_json(self.client, "/api/enroll", {"name": "Karim Mostafa", "image_b64": "AAAA"})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("blurred", response.json()["message"])
+        self.assertEqual(Employee.objects.count(), 1)
+
+    def test_the_stored_face_is_served_to_the_owner(self):
+        Employee.objects.filter(id=self.employee.id).update(
+            photo="data:image/jpeg;base64," + base64.b64encode(b"jpegbytes").decode())
+        response = self.client.get(self.photo_url())
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "image/jpeg")
+        self.assertEqual(response.content, b"jpegbytes")
+
+    def test_the_stored_face_is_not_public(self):
+        Employee.objects.filter(id=self.employee.id).update(photo="data:image/jpeg;base64,QUJD")
+        self.assertEqual(Client().get(self.photo_url()).status_code, 401)
+        employee_client = Client()
+        employee_client.post("/login", {"username": self.employee.username, "password": self.password})
+        self.assertEqual(employee_client.get(self.photo_url()).status_code, 401)
+
+    def test_an_employee_without_a_photo_has_nothing_to_show(self):
+        self.assertEqual(self.client.get(self.photo_url()).status_code, 404)
+
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_a_new_photo_replaces_the_old_one_and_keeps_the_person(self, enroll):
+        enroll.return_value = {"ok": True, "crop_b64": "TkVX"}
+        Employee.objects.filter(id=self.employee.id).update(photo="data:image/jpeg;base64,T0xE")
+        response = post_json(self.client, self.enroll_url(), {"image_b64": "AAAA"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["photo_url"], self.photo_url())
+        self.assertEqual(Employee.objects.get(id=self.employee.id).photo, "data:image/jpeg;base64,TkVX")
+        enroll.assert_called_once_with(self.employee.id, "Sara Hassan", "AAAA")
+
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_a_refused_photo_leaves_the_old_one_in_place(self, enroll):
+        enroll.side_effect = face_client.FaceServiceError("many_faces", status=422)
+        Employee.objects.filter(id=self.employee.id).update(photo="data:image/jpeg;base64,T0xE")
+        response = post_json(self.client, self.enroll_url(), {"image_b64": "AAAA"})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("More than one person", response.json()["message"])
+        self.assertEqual(Employee.objects.get(id=self.employee.id).photo, "data:image/jpeg;base64,T0xE")
+
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_a_face_service_that_is_down_says_so_and_changes_nothing(self, enroll):
+        enroll.side_effect = face_client.FaceServiceError("unreachable")
+        Employee.objects.filter(id=self.employee.id).update(photo="data:image/jpeg;base64,T0xE")
+        response = post_json(self.client, self.enroll_url(), {"image_b64": "AAAA"})
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(Employee.objects.get(id=self.employee.id).photo, "data:image/jpeg;base64,T0xE")
+
+    def test_only_the_owner_can_replace_a_photo(self):
+        self.assertEqual(post_json(Client(), self.enroll_url(), {"image_b64": "AAAA"}).status_code, 401)
+
+    def test_an_unknown_employee_is_not_found(self):
+        self.assertEqual(post_json(self.client, "/api/employees/9999/enroll",
+                                   {"image_b64": "AAAA"}).status_code, 404)
+
+    def test_the_employees_list_shows_who_has_a_stored_face(self):
+        Employee.objects.filter(id=self.employee.id).update(photo="data:image/jpeg;base64,QUJD")
+        page = self.client.get("/admin").content.decode()
+        self.assertIn('class="avatar-img"', page)
+        self.assertIn(self.photo_url(), page)

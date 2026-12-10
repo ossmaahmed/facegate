@@ -9,6 +9,9 @@ class Employee(models.Model):
     # attendance history it owns keeps its name and stays readable.
     deleted_at = models.DateTimeField(null=True, blank=True)
     embedding = models.BinaryField(null=True, blank=True)  # written by face-service
+    # The face the embedding was taken from, as a data URL, so the owner can see which
+    # face the door is comparing people against.
+    photo = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     # Employee sign-in. The owner account stays in the environment, not in this table,
     # so these two fields are only for the people who scan at the door.

@@ -165,7 +165,11 @@
           <div class="people-mini" id="employee-list">
             {% for e in employees %}
             <div class="person" data-id="{{ e.id }}" data-active="{% if e.active %}1{% else %}0{% endif %}">
-              <span class="avatar">{{ e.initials }}</span>
+              <button class="avatar-btn" type="button" data-photo="{{ e.id }}" data-name="{{ e.name }}"
+                      title="Photo" aria-label="Photo for {{ e.name }}">
+                {% if e.photo %}<img class="avatar-img" src="/api/employees/{{ e.id }}/photo" alt="">
+                {% else %}<span class="avatar">{{ e.initials }}</span>{% endif %}
+              </button>
               <div class="person-id">
                 <div class="n">{{ e.name }}</div>
                 <div class="u mono">{% if e.username %}{{ e.username }}{% else %}no username yet{% endif %}</div>
@@ -293,6 +297,42 @@
     </div>
     <div class="modal-actions">
       <button class="btn" id="pw-done" type="button">Done</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal" id="photo-modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="photo-title">
+    <div class="modal-head">
+      <h2 id="photo-title">Photo for <span id="photo-name"></span></h2>
+      <button class="icon-btn" id="photo-close" type="button" aria-label="Close">
+        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+    <p class="hint">This is the face the camera compares against. Take a new one with the employee facing the camera, in good light, alone in the frame.</p>
+    <div class="photo-panel">
+      <div class="photo-frame">
+        <img id="photo-current" alt="The face stored for this employee" hidden>
+        <span class="photo-empty" id="photo-empty">No photo stored yet</span>
+      </div>
+      <div class="photo-side">
+        <div class="photo-label" id="photo-caption">Stored face</div>
+        <video id="photo-video" playsinline muted hidden></video>
+        <div class="photo-actions">
+          <button class="btn btn-2 btn-sm" id="photo-start" type="button">Start camera</button>
+          <button class="btn btn-sm" id="photo-capture" type="button" hidden>Take photo</button>
+          <label class="btn btn-2 btn-sm" id="photo-upload-label">
+            Upload
+            <input type="file" id="photo-file" accept="image/*" hidden>
+          </label>
+        </div>
+        <div class="hint" id="photo-status" role="status"></div>
+      </div>
+    </div>
+    <p class="alert alert-error" id="photo-error" hidden></p>
+    <div class="modal-actions">
+      <button class="btn btn-2" id="photo-cancel" type="button">Cancel</button>
+      <button class="btn" id="photo-save" type="button" hidden>Save this photo</button>
     </div>
   </div>
 </div>

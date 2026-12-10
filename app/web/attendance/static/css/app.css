@@ -1065,3 +1065,17 @@ tr.is-searched td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
 .leave-item .avatar { width: 26px; height: 26px; font-size: 10.5px; }
 .leave-item .btn-sm { height: 26px; padding: 0 10px; font-size: 11.5px; }
 .dd-facts { grid-template-columns: repeat(auto-fit, minmax(112px, 1fr)); }
+
+/* ---------- the stored face: thumbnail in the list, panel in the modal ---------- */
+.avatar-btn { border: 0; padding: 0; background: none; border-radius: 50%; line-height: 0; cursor: pointer; }
+.avatar-btn:hover .avatar, .avatar-btn:hover .avatar-img { box-shadow: 0 0 0 2px var(--brand-soft); }
+.avatar-img { width: 26px; height: 26px; border-radius: 50%; object-fit: cover; border: 1px solid var(--line); background: var(--surface-2); }
+.photo-panel { display: grid; grid-template-columns: 132px minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 6px; }
+.photo-frame { width: 132px; height: 132px; border-radius: 12px; border: 1px solid var(--line-2); background: var(--surface-2); display: grid; place-items: center; overflow: hidden; }
+.photo-frame img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.photo-empty { font-size: 11.5px; color: var(--ink-3); text-align: center; padding: 0 8px; }
+.photo-side { min-width: 0; }
+.photo-label { font-size: 11.5px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }
+.photo-side video { width: 100%; max-width: 240px; aspect-ratio: 4 / 3; border-radius: 10px; background: #0B1220; display: block; margin-bottom: 8px; }
+.photo-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.photo-actions label { cursor: pointer; }

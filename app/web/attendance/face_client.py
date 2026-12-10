@@ -22,8 +22,13 @@ def _post(path, payload):
     return resp.json()
 
 
-def verify(image_b64):
-    return _post("/verify", {"image_b64": image_b64})
+def verify(frames):
+    """Ask the face-service about one scan.
+
+    The whole burst goes over: the service picks the sharpest frames and matches on the
+    best of them, so one blurred frame in the middle no longer decides the scan.
+    """
+    return _post("/verify", {"frames": list(frames)})
 
 
 def turn(frames, direction, gap_ms=None):

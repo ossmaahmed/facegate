@@ -1,3 +1,5 @@
+import base64
+import binascii
 import datetime as dt
 import json
 import logging
@@ -6,7 +8,7 @@ import secrets
 from django.conf import settings
 from django.core import signing
 from django.db import connection
-from django.http import JsonResponse
+from django.http import Http404, HttpResponse, JsonResponse
 from django.shortcuts import redirect, render
 from django.utils import timezone
 from django.views.decorators.csrf import ensure_csrf_cookie
@@ -70,6 +72,29 @@ def _json_body(request):
     except ValueError:
         return None
     return data if isinstance(data, dict) else None
+
+
+ENROLL_MESSAGES = {
+    "no_face": "No face found in that photo. Face the camera in good light and try again.",
+    "too_small": "That face is too small in the frame. Move closer to the camera and try again.",
+    "many_faces": "More than one person is in that photo. Take it with only the employee in front of the camera.",
+    "blurry": "That photo is blurred. Hold still for a moment, then take it again.",
+    "unclear": "That face is not clear enough. Face the camera straight on, in good light.",
+}
+
+
+def _enroll_message(exc):
+    """What to tell the owner when the face-service refuses a photo."""
+    code = str(exc).strip()
+    return ENROLL_MESSAGES.get(
+        code, "That photo cannot be used. Try again with the employee facing the camera."
+    )
+
+
+def _photo_value(saved, fallback_b64):
+    """The face the service kept, so the owner can check it took the right person."""
+    crop = (saved or {}).get("crop_b64")
+    return "data:image/jpeg;base64," + (crop or fallback_b64)
 
 
 def _valid_image(data):
@@ -591,11 +616,11 @@ def api_verify(request):
     if frames is None:
         return JsonResponse({"match": False, "reason": "bad_image"}, status=400)
 
-    # The middle frame is the one the person is most likely to be looking straight ahead
-    # in, so that is the frame the face is matched on.
-    middle = frames[len(frames) // 2]
+    # The whole burst goes to the face-service. It matches on the sharpest frame and its
+    # neighbours and keeps the best score, so a burst whose middle frame caught a moving
+    # head still matches the person standing in front of the camera.
     try:
-        result = face_client.verify(middle)
+        result = face_client.verify(frames)
     except face_client.FaceServiceError as exc:
         log.warning("face-service error on verify: %s", exc)
         audit("verify_error", request, detail=exc)
@@ -715,16 +740,15 @@ def api_enroll(request):
     name = name.strip()
     employee, password = create_employee(name)
     try:
-        face_client.enroll(employee.id, name, data["image_b64"])
+        saved = face_client.enroll(employee.id, name, data["image_b64"])
     except face_client.FaceServiceError as exc:
         employee.delete()
         audit("enroll_failed", request, detail=f"{name}: {exc}")
         if exc.status == 422:
-            return JsonResponse({
-                "error": "no_face",
-                "message": "No face found in that photo. Try again facing the camera in good light.",
-            }, status=422)
+            return JsonResponse({"error": "bad_photo", "message": _enroll_message(exc)}, status=422)
         return JsonResponse({"error": "face_service_unavailable"}, status=502)
+    employee.photo = _photo_value(saved, data["image_b64"])
+    employee.save(update_fields=["photo"])
     audit("enroll", request, employee=employee, detail=name)
     return JsonResponse({
         "ok": True,
@@ -733,6 +757,57 @@ def api_enroll(request):
         "username": employee.username,
         "password": password,
     })
+
+
+@require_GET
+@admin_api
+def api_employee_photo(request, employee_id):
+    """The face stored for one employee, for the owner to look at."""
+    employee = Employee.objects.filter(id=employee_id).first()
+    if employee is None or not employee.photo:
+        raise Http404("no photo")
+    raw = employee.photo.split(",", 1)[-1]
+    try:
+        data = base64.b64decode(raw, validate=True)
+    except (binascii.Error, ValueError):
+        raise Http404("no photo")
+    response = HttpResponse(data, content_type="image/jpeg")
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@require_POST
+@admin_api
+def api_employee_enroll(request, employee_id):
+    """Take a new photo for an employee, without deleting the person.
+
+    A bad enrolment photo is the other half of a face that is refused at the door, so
+    replacing it has to be easy and has to leave the person's history alone.
+    """
+    employee = Employee.objects.filter(id=employee_id, deleted_at__isnull=True).first()
+    if employee is None:
+        return JsonResponse(
+            {"error": "not_found", "message": "That employee is not on the list."}, status=404
+        )
+    data = _json_body(request)
+    if not _valid_image(data):
+        return JsonResponse(
+            {"error": "image_required", "message": "A photo is required."}, status=400
+        )
+    try:
+        saved = face_client.enroll(employee.id, employee.name, data["image_b64"])
+    except face_client.FaceServiceError as exc:
+        audit("enroll_failed", request, employee=employee, detail=f"re-enrol: {exc}")
+        if exc.status == 422:
+            return JsonResponse({"error": "bad_photo", "message": _enroll_message(exc)}, status=422)
+        return JsonResponse({
+            "error": "face_service_unavailable",
+            "message": "The face service is not answering. Try again in a moment.",
+        }, status=502)
+    employee.photo = _photo_value(saved, data["image_b64"])
+    employee.save(update_fields=["photo"])
+    audit("enroll", request, employee=employee, detail="re-enrol")
+    return JsonResponse({"ok": True, "photo_url": f"/api/employees/{employee.id}/photo"})
 
 
 @ensure_csrf_cookie

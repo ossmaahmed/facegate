@@ -660,7 +660,8 @@ def employee_rows():
     """Every employee who still has an account, active first, with what the list needs."""
     return [
         {"id": emp.id, "name": emp.name, "initials": _initials(emp.name),
-         "active": emp.active, "username": emp.username or ""}
+         "active": emp.active, "username": emp.username or "",
+         "photo": bool(emp.photo)}
         for emp in Employee.objects.filter(deleted_at__isnull=True).order_by("-active", "name")
     ]
 

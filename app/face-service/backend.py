@@ -7,6 +7,7 @@ stub: deterministic fake embeddings derived from a hash of the image bytes. Only
 import hashlib
 import logging
 import os
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -26,14 +27,18 @@ class InsightFaceBackend:
         self.app = FaceAnalysis(name="buffalo_l", root=root, providers=["CPUExecutionProvider"])
         self.app.prepare(ctx_id=-1, det_size=(640, 640))
 
-    def embed(self, image_bytes: bytes):
+    def detect(self, image_bytes: bytes):
+        """(faces, image) for one frame. The faces are insightface Face objects."""
         import cv2
 
         arr = np.frombuffer(image_bytes, dtype=np.uint8)
         img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
         if img is None:
-            return None
-        faces = self.app.get(img)
+            return [], None
+        return self.app.get(img), img
+
+    def embed(self, image_bytes: bytes):
+        faces, _ = self.detect(image_bytes)
         if not faces:
             return None
         face = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
@@ -46,13 +51,7 @@ class InsightFaceBackend:
 
         Positive means the person turned to their own right. None when no face is found.
         """
-        import cv2
-
-        arr = np.frombuffer(image_bytes, dtype=np.uint8)
-        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
-        if img is None:
-            return None
-        faces = self.app.get(img)
+        faces, _ = self.detect(image_bytes)
         if not faces:
             return None
         face = max(faces, key=lambda f: (f.bbox[2] - f.bbox[0]) * (f.bbox[3] - f.bbox[1]))
@@ -61,6 +60,19 @@ class InsightFaceBackend:
 
 class StubBackend:
     name = "stub"
+
+    def detect(self, image_bytes: bytes):
+        """One synthetic face in the middle of the frame, so the API can be exercised
+        without the model. It is not a face and it recognises nobody."""
+        import cv2
+
+        arr = np.frombuffer(image_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            return [], None
+        h, w = img.shape[:2]
+        bbox = np.array([w * 0.3, h * 0.2, w * 0.7, h * 0.8], dtype=np.float32)
+        return [SimpleNamespace(bbox=bbox, det_score=1.0)], img
 
     def embed(self, image_bytes: bytes):
         if not image_bytes:

@@ -4,7 +4,7 @@
    and the polled paint cannot drift apart. A failed refresh says so instead of
    leaving a stale "Updated just now" on screen. */
 (function () {
-  const { getJSON, postJSON, esc } = window.FaceGate;
+  const { getJSON, postJSON, esc, startCamera, captureFrame, fileToScaledB64 } = window.FaceGate;
 
   const REFRESH_MS = 30000;
   const TICK_MS = 1000;
@@ -485,6 +485,169 @@
       const action = undoAction;
       hideToast();
       if (action) action();
+    });
+  }
+
+  /* The stored face. A photo that caught the wrong face, or a blurred one, is the other
+     half of a person being refused at the door, so replacing it must not mean deleting
+     the employee and losing their history. */
+  const photoModal = document.getElementById('photo-modal');
+  const photoName = document.getElementById('photo-name');
+  const photoImg = document.getElementById('photo-current');
+  const photoEmpty = document.getElementById('photo-empty');
+  const photoCaption = document.getElementById('photo-caption');
+  const photoVideo = document.getElementById('photo-video');
+  const photoStart = document.getElementById('photo-start');
+  const photoCapture = document.getElementById('photo-capture');
+  const photoFile = document.getElementById('photo-file');
+  const photoStatus = document.getElementById('photo-status');
+  const photoError = document.getElementById('photo-error');
+  const photoSave = document.getElementById('photo-save');
+  let photoEmployee = null;
+  let photoPending = null;
+  let photoStream = null;
+
+  function photoSay(text) { if (photoStatus) photoStatus.textContent = text || ''; }
+  function photoFail(text) {
+    if (!photoError) return;
+    photoError.textContent = text || '';
+    photoError.hidden = !text;
+  }
+
+  function stopPhotoCamera() {
+    if (photoStream) {
+      photoStream.getTracks().forEach((track) => track.stop());
+      photoStream = null;
+    }
+    if (photoVideo) photoVideo.hidden = true;
+    if (photoStart) photoStart.hidden = false;
+    if (photoCapture) photoCapture.hidden = true;
+  }
+
+  function showPhotoPreview(imageB64) {
+    photoPending = imageB64;
+    photoImg.src = 'data:image/jpeg;base64,' + imageB64;
+    photoImg.hidden = false;
+    photoEmpty.hidden = true;
+    photoCaption.textContent = 'New photo, not saved yet';
+    photoSave.hidden = false;
+    photoFail('');
+    photoSay('If this is the right face, save it. Otherwise take another.');
+  }
+
+  async function openPhotoModal(id, name) {
+    photoEmployee = id;
+    photoPending = null;
+    photoName.textContent = name || '';
+    photoImg.hidden = true;
+    photoImg.removeAttribute('src');
+    photoEmpty.hidden = false;
+    photoEmpty.textContent = 'Loading…';
+    photoCaption.textContent = 'Stored face';
+    photoSave.hidden = true;
+    photoFail('');
+    photoSay('');
+    photoModal.hidden = false;
+    try {
+      const res = await fetch('/api/employees/' + id + '/photo', { credentials: 'same-origin' });
+      if (res.ok) {
+        photoImg.src = URL.createObjectURL(await res.blob());
+        photoImg.hidden = false;
+        photoEmpty.hidden = true;
+      } else {
+        photoEmpty.textContent = 'No photo stored yet';
+      }
+    } catch (err) {
+      photoEmpty.textContent = 'No photo stored yet';
+    }
+  }
+
+  function closePhotoModal() {
+    stopPhotoCamera();
+    photoModal.hidden = true;
+    photoPending = null;
+  }
+
+  if (photoModal) {
+    photoModal.addEventListener('click', (event) => {
+      if (event.target === photoModal) closePhotoModal();
+    });
+    document.getElementById('photo-close').addEventListener('click', closePhotoModal);
+    document.getElementById('photo-cancel').addEventListener('click', closePhotoModal);
+
+    photoStart.addEventListener('click', async () => {
+      photoFail('');
+      try {
+        photoStream = await startCamera(photoVideo);
+        photoVideo.hidden = false;
+        photoStart.hidden = true;
+        photoCapture.hidden = false;
+        photoSay('Camera ready. Take the photo when the face fills the frame.');
+      } catch (err) {
+        photoFail((err && err.message) || 'Could not open the camera. Upload a photo instead.');
+      }
+    });
+
+    photoCapture.addEventListener('click', () => {
+      try {
+        showPhotoPreview(captureFrame(photoVideo, 800, 0.88));
+      } catch (err) {
+        photoFail((err && err.message) || 'The camera is not ready yet.');
+      }
+    });
+
+    photoFile.addEventListener('change', async () => {
+      const file = photoFile.files && photoFile.files[0];
+      photoFile.value = '';
+      if (!file) return;
+      if (!file.type.startsWith('image/')) {
+        photoFail('That file is not an image.');
+        return;
+      }
+      try {
+        showPhotoPreview(await fileToScaledB64(file));
+      } catch (err) {
+        photoFail((err && err.message) || 'Could not read that image.');
+      }
+    });
+
+    photoSave.addEventListener('click', async () => {
+      if (!photoPending || !photoEmployee) return;
+      photoSave.disabled = true;
+      photoSave.textContent = 'Saving…';
+      try {
+        const res = await postJSON('/api/employees/' + photoEmployee + '/enroll',
+          { image_b64: photoPending });
+        if (res.status === 401) { window.location = '/admin/login?next=/admin'; return; }
+        if (!res.ok) {
+          photoFail((res.data && res.data.message) || 'That photo could not be saved.');
+          return;
+        }
+        const person = empList && empList.querySelector('.person[data-id="' + photoEmployee + '"]');
+        if (person) {
+          const old = person.querySelector('.avatar, .avatar-img');
+          const img = document.createElement('img');
+          img.className = 'avatar-img';
+          img.alt = photoName.textContent || '';
+          img.src = (res.data.photo_url || '') + '?v=' + Date.now();
+          if (old) old.replaceWith(img);
+        }
+        showToast('Photo updated for ' + (photoName.textContent || 'that employee') + '.');
+        closePhotoModal();
+      } catch (err) {
+        photoFail('Network error. Nothing was saved.');
+      } finally {
+        photoSave.disabled = false;
+        photoSave.textContent = 'Save this photo';
+      }
+    });
+  }
+
+  if (empList) {
+    empList.addEventListener('click', (event) => {
+      const btn = event.target.closest('[data-photo]');
+      if (!btn) return;
+      openPhotoModal(btn.dataset.photo, btn.dataset.name);
     });
   }
 
