@@ -1104,6 +1104,7 @@ class DayLogTests(TestCase):
             self.assertContains(response, fragment)
 
 
+@override_settings(LIVENESS_ENABLED=True)
 class TurnTests(TestCase):
     """A face only counts once the burst shows the head turning the way the page asked."""
 
@@ -1653,6 +1654,65 @@ class NotStartedTests(TestCase):
         self.assertContains(self.client.get(f"/admin/archive/{employee.id}"), "Not yet started")
 
 
+class LivenessSwitchTests(TestCase):
+    """LIVENESS=off: the face match alone records, the way the app worked before the turn."""
+
+    def setUp(self):
+        self.client = Client()
+        self.today = timezone.localdate()
+        freeze_clock(self, at(self.today, 9, 0))
+        set_schedule(self.today.weekday(), "08:00", "18:00", "13:00", "14:00", grace=0)
+        self.employee, _ = make_employee()
+        self.match = {"match": True, "employee_id": self.employee.id, "name": "Sara Hassan", "score": 0.9}
+
+    def scan(self):
+        with mock.patch("attendance.views.face_client.verify", return_value=self.match), \
+             mock.patch("attendance.views.face_client.turn") as turn:
+            response = post_json(self.client, "/api/verify", {"frames": FRAMES})
+        return response, turn
+
+    def test_the_default_is_off(self):
+        self.assertFalse(settings.LIVENESS_ENABLED)
+
+    @override_settings(LIVENESS_ENABLED=False)
+    def test_off_records_on_the_match_alone_and_never_asks_for_a_turn(self):
+        response, turn = self.scan()
+        body = response.json()
+        self.assertEqual(body["kind"], "check_in")
+        self.assertNotIn("token", body)
+        self.assertNotIn("direction", body)
+        turn.assert_not_called()
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
+
+    @override_settings(LIVENESS_ENABLED=True)
+    def test_on_asks_for_the_turn_and_writes_nothing_yet(self):
+        response, turn = self.scan()
+        self.assertEqual(response.json()["reason"], "turn_needed")
+        self.assertIn(response.json()["direction"], ("left", "right"))
+        turn.assert_not_called()
+        self.assertEqual(AttendanceRecord.objects.count(), 0)
+
+    @override_settings(LIVENESS_ENABLED=False)
+    def test_no_page_mentions_a_turn_when_it_is_off(self):
+        kiosk = self.client.get("/kiosk").content.decode()
+        self.assertNotIn("Turn your head", kiosk)
+        self.assertIn("recorded automatically", kiosk)
+        self.client.post("/login", {"username": self.employee.username,
+                                    "password": "sara-test-pass"})
+        me = self.client.get("/me").content.decode()
+        self.assertNotIn("Turn your head", me)
+
+    @override_settings(LIVENESS_ENABLED=True)
+    def test_the_kiosk_asks_for_the_turn_when_it_is_on(self):
+        kiosk = self.client.get("/kiosk").content.decode()
+        self.assertIn("Turn your head when asked", kiosk)
+
+    @override_settings(LIVENESS_ENABLED=False)
+    def test_health_reports_the_mode(self):
+        self.assertEqual(self.client.get("/health").json()["liveness"], "off")
+
+
+@override_settings(LIVENESS_ENABLED=True)
 class TurnWatchTests(TestCase):
     """The two-step path: the face matched, the burst did not show the turn, the person retries.
 
@@ -1745,6 +1805,13 @@ class TurnPlumbingTests(SimpleTestCase):
 
     def setUp(self):
         self.app = pathlib.Path(settings.BASE_DIR).parent
+
+    def test_the_switch_is_passed_to_both_services_and_documented(self):
+        compose = (self.app / "docker-compose.yml").read_text()
+        self.assertEqual(compose.count("LIVENESS: ${LIVENESS:-off}"), 2)
+        example = (self.app / ".env.example").read_text()
+        self.assertIn("LIVENESS=off", example)
+        self.assertIn("photo of a registered employee can check in", example)
 
     def test_the_threshold_is_passed_to_the_face_service(self):
         compose = (self.app / "docker-compose.yml").read_text()

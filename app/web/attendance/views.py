@@ -101,7 +101,10 @@ def health(request):
     except Exception as exc:  # the probe only needs to know it is up
         log.warning("health check failed: %s", exc)
         return JsonResponse({"status": "error"}, status=503)
-    return JsonResponse({"status": "ok"})
+    return JsonResponse({
+        "status": "ok",
+        "liveness": "on" if settings.LIVENESS_ENABLED else "off",
+    })
 
 
 def home(request):
@@ -116,6 +119,8 @@ def kiosk(request):
     return render(request, "attendance/kiosk.html", {
         "shift": shift_label(payload),
         "break_window": break_label(payload),
+        # The kiosk only mentions the head turn when the turn is actually asked for.
+        "liveness": settings.LIVENESS_ENABLED,
     })
 
 
@@ -538,17 +543,25 @@ def api_verify(request):
         return JsonResponse({"match": False, "reason": "face_service_down"}, status=502)
 
     if result.get("match"):
+        employee_id = result.get("employee_id")
+        score = _score_of(result)
+        if not settings.LIVENESS_ENABLED:
+            # Liveness is switched off: a matched face records the scan on its own, exactly
+            # the way the app worked before the turn existed. That also means a photo of a
+            # registered employee can check in, which is why it is off only for local use
+            # until the turn is settled.
+            return _record_response(request, employee_id, score)
         # The face is known. A printed photo and a phone screen show a still face, so the
         # scan only counts once a burst shows the head turning the way this page asked.
         # The direction is drawn here, at random, and travels inside the token so the
         # browser cannot pick the one it happens to have on video.
         direction = secrets.choice(("left", "right"))
-        audit("verify_turn_asked", request, detail=f"{result.get('employee_id')} {direction}")
+        audit("verify_turn_asked", request, detail=f"{employee_id} {direction}")
         return JsonResponse({
             "match": False,
             "reason": "turn_needed",
             "name": result.get("name"),
-            "token": _live_token(result.get("employee_id"), _score_of(result), direction),
+            "token": _live_token(employee_id, score, direction),
             "direction": direction,
             "message": TURN_WORDS[direction],
         })
