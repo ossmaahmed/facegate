@@ -1,18 +1,30 @@
-/* Add-employee page: camera capture or photo upload, both go through the same endpoint. */
+/* Add-employee page: pick a photo from anywhere and save it with the person.
+
+   The photo is the face the camera compares against, so it goes through the same
+   endpoint and the same quality gate as the avatar panel on the employee row: the
+   employee is only created if the photo is usable. A photo that is refused creates
+   nobody and says why, so the form is never left half done. */
 (function () {
   const { startCamera, captureFrame, fileToScaledB64, postJSON } = window.FaceGate;
 
   const video = document.getElementById('video');
   const nameInput = document.getElementById('name');
-  const captureBtn = document.getElementById('capture');
   const fileInput = document.getElementById('file');
+  const saveBtn = document.getElementById('save');
+  const useCameraBtn = document.getElementById('use-camera');
+  const cameraFrame = document.getElementById('camera-frame');
+  const cameraActions = document.getElementById('camera-actions');
+  const captureBtn = document.getElementById('capture');
   const statusEl = document.getElementById('status');
   const statusBox = document.getElementById('camera-status');
   const previewWrap = document.getElementById('preview-wrap');
   const preview = document.getElementById('preview');
+  const previewName = document.getElementById('preview-name');
 
   let cameraReady = false;
+  let cameraAsked = false;
   let submitting = false;
+  let picked = null;
 
   function setStatus(text, kind) {
     statusEl.textContent = text;
@@ -25,9 +37,18 @@
     statusBox.dataset.state = state || 'idle';
   }
 
-  function showPreview(imageB64) {
+  function showPreview(imageB64, label) {
     preview.src = 'data:image/jpeg;base64,' + imageB64;
     previewWrap.hidden = false;
+    if (previewName) previewName.textContent = label || 'Chosen photo';
+  }
+
+  function clearPhoto() {
+    picked = null;
+    preview.removeAttribute('src');
+    previewWrap.hidden = true;
+    saveBtn.disabled = true;
+    fileInput.value = '';
   }
 
   function showCreated(data) {
@@ -50,6 +71,8 @@
 
   function setBusy(busy, label) {
     submitting = busy;
+    saveBtn.disabled = busy || !picked;
+    saveBtn.textContent = busy ? (label || 'Saving…') : 'Add employee';
     captureBtn.disabled = busy || !cameraReady;
     captureBtn.textContent = busy ? (label || 'Saving…') : 'Take photo and save';
   }
@@ -62,8 +85,8 @@
       nameInput.focus();
       return;
     }
-    if (source === 'camera') showPreview(imageB64);
-    setBusy(true, source === 'upload' ? 'Uploading…' : 'Saving…');
+    if (source === 'camera') showPreview(imageB64, 'Photo just taken');
+    setBusy(true, 'Saving…');
     setStatus('Saving the face embedding…');
     try {
       const res = await postJSON('/api/enroll', { name, image_b64: imageB64 });
@@ -72,51 +95,76 @@
         showCreated(res.data);
         nameInput.value = '';
         nameInput.focus();
+        clearPhoto();
+        stopCamera();
       } else if (res.status === 401) {
         window.location = '/admin/login?next=/enroll';
       } else if (res.status === 422) {
+        // Nothing was created: the photo is the reason, so keep it on screen and let
+        // him pick another one instead of retyping the name.
         setStatus(res.data.message || 'No face found in that photo. Try a clearer, front-facing shot.', 'error');
       } else if (res.status === 400) {
         setStatus(res.data.error || 'That image could not be read. Try another photo.', 'error');
       } else if (res.status === 502) {
-        setStatus('The face service is not responding. Check that the containers are healthy, then try again.', 'error');
+        setStatus('The face service is not responding, so nothing was saved. Check that the containers are healthy, then try again.', 'error');
       } else {
         setStatus(res.data.error || 'Saving failed. Please try again.', 'error');
       }
     } catch (err) {
-      setStatus('Network error. Check the connection and try again.', 'error');
+      setStatus('Network error. Nothing was saved.', 'error');
     } finally {
       setBusy(false);
     }
   }
 
-  captureBtn.addEventListener('click', () => {
-    if (!cameraReady) return;
-    try {
-      submit(captureFrame(video), 'camera');
-    } catch (err) {
-      setStatus(err.message || 'The camera is not ready yet.', 'error');
+  saveBtn.addEventListener('click', () => {
+    if (!picked) {
+      setStatus('Choose a photo first.', 'error');
+      fileInput.focus();
+      return;
     }
+    submit(picked, 'upload');
   });
 
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files && fileInput.files[0];
-    fileInput.value = '';
     if (!file) return;
     if (!file.type.startsWith('image/')) {
       setStatus('That file is not an image.', 'error');
+      fileInput.value = '';
       return;
     }
     try {
       const scaled = await fileToScaledB64(file);
-      showPreview(scaled);
-      await submit(scaled, 'upload');
+      picked = scaled;
+      showPreview(scaled, file.name || 'Chosen photo');
+      saveBtn.disabled = false;
+      setStatus('');
     } catch (err) {
       setStatus(err.message || 'Could not read that image.', 'error');
+      fileInput.value = '';
     }
   });
 
-  (async function boot() {
+  function stopCamera() {
+    if (video && video.srcObject) {
+      video.srcObject.getTracks().forEach((track) => track.stop());
+      video.srcObject = null;
+    }
+    cameraReady = false;
+    if (captureBtn) captureBtn.disabled = true;
+  }
+
+  useCameraBtn.addEventListener('click', async () => {
+    if (cameraAsked) {
+      cameraFrame.hidden = !cameraFrame.hidden;
+      cameraActions.hidden = cameraFrame.hidden;
+      return;
+    }
+    cameraAsked = true;
+    cameraFrame.hidden = false;
+    cameraActions.hidden = false;
+    setCameraStatus('Starting camera…', 'idle');
     try {
       await startCamera(video);
       cameraReady = true;
@@ -127,7 +175,16 @@
       captureBtn.disabled = true;
       setCameraStatus('Camera unavailable', 'error');
       const reason = err && err.message ? err.message.replace(/\.?$/, '.') : 'Could not open the camera.';
-      setStatus(reason + ' You can still upload a photo instead.', 'warn');
+      setStatus(reason + ' Pick a photo instead.', 'warn');
     }
-  })();
+  });
+
+  captureBtn.addEventListener('click', () => {
+    if (!cameraReady) return;
+    try {
+      submit(captureFrame(video), 'camera');
+    } catch (err) {
+      setStatus(err.message || 'The camera is not ready yet.', 'error');
+    }
+  });
 })();

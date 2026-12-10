@@ -48,6 +48,7 @@ from .services import (
     month_summary,
     owner_week_summary,
     record_attendance,
+    remove_photo,
     rename_employee,
     request_leave,
     reset_password,
@@ -837,6 +838,31 @@ def api_employee_enroll(request, employee_id):
     employee.save(update_fields=["photo"])
     audit("enroll", request, employee=employee, detail="re-enrol")
     return JsonResponse({"ok": True, "photo_url": f"/api/employees/{employee.id}/photo"})
+
+
+@require_POST
+@admin_api
+def api_employee_photo_remove(request, employee_id):
+    """Take the stored face away without deleting the person.
+
+    His face can be on more than one row; with two stored faces the highest score wins,
+    so the wrong row can answer a scan. This clears the one that should not answer.
+    """
+    employee = Employee.objects.filter(id=employee_id, deleted_at__isnull=True).first()
+    if employee is None:
+        return JsonResponse(
+            {"error": "not_found", "message": "That employee is not on the list."}, status=404
+        )
+    remove_photo(employee)
+    audit("photo_removed", request, employee=employee, detail=employee.name)
+    return JsonResponse({
+        "ok": True,
+        "has_photo": False,
+        "message": (
+            f"The stored face for {employee.name} was removed. "
+            "They cannot check in until you save a new photo."
+        ),
+    })
 
 
 @ensure_csrf_cookie

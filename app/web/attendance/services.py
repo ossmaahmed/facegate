@@ -666,6 +666,19 @@ def employee_rows():
     ]
 
 
+def remove_photo(employee):
+    """Take the stored face away: no photo, no embedding.
+
+    The camera matches on the embedding, so clearing it is what makes the person
+    unmatchable until a new photo is saved; the photo goes with it, because the row
+    must not show a face that is no longer in use.
+    """
+    Employee.objects.filter(id=employee.id).update(photo="", embedding=None)
+    employee.photo = ""
+    employee.embedding = None
+    return employee
+
+
 def archived_employees():
     """Employees whose account was removed, with what the archive list shows.
 

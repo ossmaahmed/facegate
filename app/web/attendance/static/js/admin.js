@@ -655,6 +655,41 @@
     });
   }
 
+  /* Two stored faces for one person means the wrong row can answer a scan, so removing
+     the face from a row has to be possible. It takes two clicks, because after it that
+     person cannot check in until a new photo is saved. */
+  if (empList) {
+    empList.addEventListener('click', async (event) => {
+      const btn = event.target.closest('[data-remove-photo]');
+      if (!btn || btn.disabled) return;
+      if (btn.dataset.armed !== '1') {
+        btn.dataset.armed = '1';
+        btn.title = 'Click again to remove the photo';
+        showToast('Click again to remove the stored face for ' + (btn.dataset.name || 'that employee')
+          + '. They cannot check in until you save a new photo.', null, false);
+        setTimeout(() => {
+          if (btn.dataset.armed === '1') { btn.dataset.armed = '0'; btn.title = 'Remove photo'; }
+        }, 5000);
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const res = await postJSON('/api/employees/' + btn.dataset.removePhoto + '/photo/remove', {});
+        if (res.status === 401) { window.location = '/admin/login?next=/admin'; return; }
+        if (!res.ok) {
+          showToast((res.data && res.data.message) || 'Could not remove that photo.', null, true);
+          btn.disabled = false;
+          return;
+        }
+        showToast(res.data.message || 'The stored face was removed.');
+        window.location.reload();
+      } catch (err) {
+        showToast('Network error. Nothing was removed.', null, true);
+        btn.disabled = false;
+      }
+    });
+  }
+
   setInterval(refresh, REFRESH_MS);
   setInterval(tickUpdated, TICK_MS);
   tickUpdated();

@@ -2436,3 +2436,112 @@ class WeekPageTests(TestCase):
         self.assertContains(day_page, "/admin?view=week&week=2026-12-10")
         week_page = self.owner.get("/admin?view=week&week=2026-12-07")
         self.assertContains(week_page, "/admin?date=2026-12-07")
+
+
+class AddEmployeePhotoTests(TestCase):
+    """The add-employee screen takes a photo from a file, not from the owner's camera."""
+
+    def setUp(self):
+        login_owner(self.client)
+
+    def test_the_page_offers_a_photo_file_and_no_camera_on_load(self):
+        page = self.client.get("/enroll")
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'id="file"')
+        self.assertContains(page, 'type="file"')
+        self.assertContains(page, 'id="save"')
+        # The camera is there only when he asks for it, so opening the page never turns
+        # his own camera on.
+        self.assertContains(page, 'id="camera-frame" hidden')
+        self.assertContains(page, 'id="camera-actions" hidden')
+        self.assertContains(page, "Use this computer's camera instead")
+
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_an_uploaded_photo_is_stored_the_way_the_avatar_panel_stores_one(self, enroll):
+        enroll.return_value = {"ok": True, "crop_b64": "CROP"}
+        response = post_json(self.client, "/api/enroll",
+                             {"name": "Sara Hassan", "image_b64": "AAAA"})
+        self.assertEqual(response.status_code, 200)
+        employee = Employee.objects.get(name="Sara Hassan")
+        # The face the service kept is what the row carries, exactly as a re-enrol does.
+        self.assertEqual(employee.photo, "data:image/jpeg;base64,CROP")
+        self.assertTrue(employee.active)
+        enroll.assert_called_once()
+        self.assertEqual(enroll.call_args[0][0], employee.id)
+
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_a_refused_photo_creates_nobody_and_says_why(self, enroll):
+        enroll.side_effect = face_client.FaceServiceError("blurry", status=422)
+        response = post_json(self.client, "/api/enroll",
+                             {"name": "Sara Hassan", "image_b64": "AAAA"})
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("blurred", response.json()["message"])
+        # Nothing half-made: no account, so the name can be added again straight away.
+        self.assertEqual(Employee.objects.count(), 0)
+
+    @mock.patch("attendance.views.face_client.enroll")
+    def test_each_refusal_reason_has_plain_words(self, enroll):
+        cases = {
+            "no_face": "No face found",
+            "too_small": "too small",
+            "many_faces": "More than one person",
+            "blurry": "blurred",
+        }
+        for reason, words in cases.items():
+            enroll.side_effect = face_client.FaceServiceError(reason, status=422)
+            response = post_json(self.client, "/api/enroll",
+                                 {"name": "Sara Hassan", "image_b64": "AAAA"})
+            self.assertEqual(response.status_code, 422)
+            self.assertIn(words, response.json()["message"])
+            self.assertEqual(Employee.objects.count(), 0)
+
+
+class RemovePhotoTests(TestCase):
+    """His face can sit on more than one row; the wrong one must be clearable."""
+
+    def setUp(self):
+        login_owner(self.client)
+        self.employee, _ = make_employee("Sara Hassan")
+        Employee.objects.filter(id=self.employee.id).update(
+            photo="data:image/jpeg;base64,QUJD", embedding=b"\x00\x01\x02")
+
+    def test_removing_the_photo_clears_the_face_and_the_embedding(self):
+        response = post_json(self.client, f"/api/employees/{self.employee.id}/photo/remove", {})
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.json()["has_photo"])
+        self.employee.refresh_from_db()
+        self.assertEqual(self.employee.photo, "")
+        self.assertIsNone(self.employee.embedding)
+
+    def test_a_removed_face_cannot_be_matched(self):
+        """Matching reads the embedding, so clearing it is what stops the match."""
+        post_json(self.client, f"/api/employees/{self.employee.id}/photo/remove", {})
+        self.employee.refresh_from_db()
+        rows = Employee.objects.filter(active=True, embedding__isnull=False).values_list("id", flat=True)
+        self.assertNotIn(self.employee.id, list(rows))
+
+    def test_the_row_says_when_there_is_no_stored_face(self):
+        page = self.client.get("/admin").content.decode()
+        self.assertNotIn("No face", page)
+        post_json(self.client, f"/api/employees/{self.employee.id}/photo/remove", {})
+        page = self.client.get("/admin").content.decode()
+        self.assertIn("No face", page)
+        self.assertNotIn(f'data-remove-photo="{self.employee.id}"', page)
+
+    def test_the_photo_still_works_after_the_face_was_taken_away(self):
+        post_json(self.client, f"/api/employees/{self.employee.id}/photo/remove", {})
+        with mock.patch("attendance.views.face_client.enroll") as enroll:
+            enroll.return_value = {"ok": True, "crop_b64": "CROP"}
+            response = post_json(self.client, f"/api/employees/{self.employee.id}/enroll",
+                                 {"image_b64": "AAAA"})
+        self.assertEqual(response.status_code, 200)
+        self.employee.refresh_from_db()
+        self.assertEqual(self.employee.photo, "data:image/jpeg;base64,CROP")
+
+    def test_an_unknown_employee_is_refused(self):
+        response = post_json(self.client, "/api/employees/9999/photo/remove", {})
+        self.assertEqual(response.status_code, 404)
+
+    def test_removing_needs_the_owner(self):
+        response = post_json(Client(), f"/api/employees/{self.employee.id}/photo/remove", {})
+        self.assertEqual(response.status_code, 401)

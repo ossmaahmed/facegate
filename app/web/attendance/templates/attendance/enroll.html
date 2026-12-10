@@ -8,32 +8,38 @@
 {% block content %}
 <div class="panel panel-narrow">
   <h1>Add an employee</h1>
-  <p class="subtitle">Capture one clear photo of the face. Only the face embedding is stored, never the photo itself.</p>
+  <p class="subtitle">Add one clear photo of the employee's face. It becomes the face the camera compares against, so they can check in at the kiosk straight away.</p>
 
   <label class="field">
     <span>Full name</span>
     <input id="name" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Sara Hassan">
   </label>
 
-  <div class="camera-frame camera-frame-sm" id="camera-frame">
+  <label class="field">
+    <span>Photo</span>
+    <input id="file" type="file" accept="image/*">
+    <span class="help">One person, facing the lens, in good light. A photo from a phone is fine: it does not have to be taken here.</span>
+  </label>
+
+  <div class="preview" id="preview-wrap" hidden>
+    <img id="preview" class="picked" alt="The photo that will be saved">
+    <span id="preview-name">Chosen photo</span>
+  </div>
+
+  <div class="actions">
+    <button id="save" class="btn" type="button" disabled>Add employee</button>
+    <button id="use-camera" class="btn btn-2" type="button">Use this computer's camera instead</button>
+  </div>
+
+  <div class="camera-frame camera-frame-sm" id="camera-frame" hidden>
     <video id="video" autoplay playsinline muted></video>
     <div class="camera-vignette"></div>
     <div class="face-guide"></div>
-    <div class="camera-status" id="camera-status" data-state="idle">Starting camera&hellip;</div>
+    <div class="camera-status" id="camera-status" data-state="idle">Camera off</div>
   </div>
 
-  <div class="preview-row">
-    <div class="preview" id="preview-wrap" hidden>
-      <img id="preview" alt="Captured photo preview">
-      <span>Last capture</span>
-    </div>
-    <div class="actions">
-      <button id="capture" class="btn" type="button" disabled>Take photo and save</button>
-      <label class="btn btn-subtle">
-        Upload a photo
-        <input id="file" type="file" accept="image/*" hidden>
-      </label>
-    </div>
+  <div class="actions" id="camera-actions" hidden>
+    <button id="capture" class="btn" type="button" disabled>Take photo and save</button>
   </div>
 
   <p id="status" class="alert" hidden></p>

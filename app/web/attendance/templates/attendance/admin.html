@@ -200,8 +200,15 @@
                 <div class="n">{{ e.name }}</div>
                 <div class="u mono">{% if e.username %}{{ e.username }}{% else %}no username yet{% endif %}</div>
                 <span class="badge {% if e.active %}badge-ok{% else %}badge-muted{% endif %}" data-state><span class="dot"></span>{% if e.active %}Active{% else %}Disabled{% endif %}</span>
+                {% if not e.photo %}<span class="badge badge-warn" data-no-face><span class="dot"></span>No face</span>{% endif %}
               </div>
               <div class="row-actions">
+                {% if e.photo %}
+                <button class="icon-btn" type="button" data-remove-photo="{{ e.id }}" data-name="{{ e.name }}"
+                        title="Remove photo" aria-label="Remove the stored photo for {{ e.name }}">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg>
+                </button>
+                {% endif %}
                 <button class="icon-btn" type="button" data-reset="{{ e.id }}" data-name="{{ e.name }}"
                         title="New password" aria-label="Reset the password for {{ e.name }}">
                   <svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M17 12v3M20 12v3"/></svg>
