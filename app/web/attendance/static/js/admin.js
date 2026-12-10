@@ -4,6 +4,25 @@
    and the polled paint cannot drift apart. A failed refresh says so instead of
    leaving a stale "Updated just now" on screen. */
 (function () {
+  // A time is typed as HH:MM by hand. The native time control follows the browser locale
+  // and printed 03:30 PM, so every time field in the app is plain 24-hour text.
+  function normalizeTimeField(el) {
+    if (!el) return;
+    const m = String(el.value || '').trim().match(/^(\d{1,2}):?(\d{2})?$/);
+    if (!m) return;
+    const h = Math.min(23, parseInt(m[1], 10));
+    const mm = Math.min(59, parseInt(m[2] || '0', 10));
+    el.value = String(h).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+  }
+
+  document.addEventListener('blur', (event) => {
+    const el = event.target;
+    if (!el || !el.matches) return;
+    if (el.matches('[data-field="shift_start"], [data-field="shift_end"], [data-field="break_start"], [data-field="break_end"], [data-fix-time], #leave-at')) {
+      normalizeTimeField(el);
+    }
+  }, true);
+
   const { getJSON, postJSON, esc, startCamera, captureFrame, fileToScaledB64 } = window.FaceGate;
 
   const REFRESH_MS = 30000;
@@ -339,13 +358,18 @@
   /* Punch fixes: the owner answers what the employee asked for. Approving writes a
      correction and keeps the original punch on the record. */
   const fixList = document.getElementById('fix-requests');
+  const earlyList = document.getElementById('early-leave-requests');
   const fixCount = document.getElementById('fix-count');
   const fixMsg = document.getElementById('fix-msg');
 
   function fixSay(text) { if (fixMsg) fixMsg.textContent = text || ''; }
 
-  if (fixList) {
-    fixList.addEventListener('click', async (event) => {
+  // Approving a leaving-early request writes nothing to the punches: the person still
+  // checks out at the kiosk, and the yes is what lets that check-out pass quietly.
+  [fixList, earlyList].filter(Boolean).forEach((list) => list.addEventListener('click', handleFixClick));
+
+  async function handleFixClick(event) {
+    {
       const approve = event.target.closest('[data-fix-approve]');
       const reject = event.target.closest('[data-fix-reject]');
       const btn = approve || reject;
@@ -376,7 +400,7 @@
         fixSay('Network error. Nothing changed.');
         btn.disabled = false;
       }
-    });
+    }
   }
 
   if (empList) {

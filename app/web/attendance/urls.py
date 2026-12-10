@@ -37,6 +37,7 @@ urlpatterns = [
     path("api/punch", views.api_punch),
     path("api/punch/undo", views.api_punch_undo),
     path("api/me/fix", views.api_me_fix),
+    path("api/me/early-leave", views.api_me_early_leave),
     path("api/fix-requests", views.api_fix_requests),
     path("api/fix/<int:fix_id>/decide", views.api_fix_decide),
     path("api/enroll", views.api_enroll),

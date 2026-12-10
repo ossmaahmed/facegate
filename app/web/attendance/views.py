@@ -29,6 +29,8 @@ from .auth import (
 )
 from .models import AttendanceRecord, Employee, FixRequest
 from .services import (
+    day_guide,
+    request_early_leave,
     audit,
     break_label,
     create_employee,
@@ -281,6 +283,8 @@ def admin_dashboard(request):
         "leave_recent": leave_recent_rows(),
         "fix_requests": fix_request_rows(pending_only=True),
         "fix_decided": fix_request_rows(answered_only=True)[:6],
+        "early_leave_requests": fix_request_rows(pending_only=True, kind=FixRequest.EARLY_LEAVE),
+        "early_leave_decided": fix_request_rows(answered_only=True, kind=FixRequest.EARLY_LEAVE)[:4],
         "today": today.isoformat(),
         "admin_username": settings.ADMIN_USERNAME,
     })
@@ -414,14 +418,18 @@ def me_page(request):
     # A picked day wins over a week: it is the more specific request.
     summary = week_summary(employee, anchor=day or week or timezone.localdate(),
                            picked_day=day)
+    guide = day_guide(employee)
+    totals = summary["totals"]
+    summary["week_label"] = f"· {totals['worked']} days · {totals['net']}"
     return render(request, "attendance/me.html", {
         "employee": employee,
         "summary": summary,
         "leave_requests": employee_leave_rows(employee),
-        "today": employee_today(employee),
-        "panel": punch_panel(employee),
-        "punches": punch_rows(employee),
+        "guide": guide,
+        "guide_json": json.dumps(guide, default=str),
+        "punches": guide["punches"],
         "fix_reasons": FixRequest.REASONS,
+        "leave_reasons": FixRequest.LEAVE_REASONS,
         "today_iso": timezone.localdate().isoformat(),
         "initials": "".join(part[0] for part in employee.name.split()[:2]).upper(),
     })
@@ -617,6 +625,8 @@ def api_me_today(request):
     today = employee_today(employee)
     detail = today["detail"]
     return JsonResponse({
+        "guide": day_guide(employee),
+        "now": timezone.localtime().strftime("%H:%M:%S"),
         "panel": punch_panel(employee),
         "punches": punch_rows(employee),
         "shift": today["shift"],
@@ -741,7 +751,12 @@ def api_turn(request):
 def api_panel(request):
     """The punch panel for the face this token belongs to, after a punch or on demand."""
     data = _json_body(request)
-    employee_id, score = _read_pass_token((data or {}).get("token"))
+    raw_token = (data or {}).get("token")
+    if not raw_token:
+        # No scan happened at all. Never tell the person a check took too long.
+        return JsonResponse({"reason": "no_scan",
+                             "message": "Look at the camera to confirm it is you."}, status=400)
+    employee_id, score = _read_pass_token(raw_token)
     if employee_id is None:
         return JsonResponse({"reason": "expired",
                              "message": "That check took too long. Try again."}, status=400)
@@ -765,7 +780,12 @@ def api_punch(request):
     `confirm` says they answered the question the server asked about it.
     """
     data = _json_body(request)
-    employee_id, score = _read_pass_token((data or {}).get("token"))
+    raw_token = (data or {}).get("token")
+    if not raw_token:
+        # No scan happened at all. Never tell the person a check took too long.
+        return JsonResponse({"reason": "no_scan",
+                             "message": "Look at the camera to confirm it is you."}, status=400)
+    employee_id, score = _read_pass_token(raw_token)
     if employee_id is None:
         return JsonResponse({"reason": "expired",
                              "message": "That check took too long. Try again."}, status=400)
@@ -857,6 +877,25 @@ def api_punch_undo(request):
         "ok": True,
         "panel": punch_panel(record.employee),
         "message": "That punch was taken back. Nothing was recorded.",
+    })
+
+
+@require_POST
+@employee_api
+def api_me_early_leave(request):
+    """The employee asks the owner to leave early today. Nothing is recorded by asking."""
+    employee = current_employee(request)
+    data = _json_body(request)
+    fix, problem = request_early_leave(employee, (data or {}).get("leave_at"),
+                                 (data or {}).get("reason"), (data or {}).get("note", ""))
+    if problem:
+        return JsonResponse({"ok": False, "message": problem}, status=400)
+    audit("early_leave_asked", request, employee=employee,
+          detail=f"{fix.leave_at:%H:%M} {fix.reason}")
+    return JsonResponse({
+        "ok": True,
+        "message": "Asked. The owner has not answered yet.",
+        "guide": day_guide(employee),
     })
 
 

@@ -156,10 +156,29 @@ class FixRequest(models.Model):
     NOT_MINE = "not_mine"
     WRONG_TIME = "wrong_time"
     WRONG_TYPE = "wrong_type"
+    # The four an early-leave request can give. One table, two kinds of question: both
+    # are "the employee asks, the owner answers", so both live here.
+    DOCTOR = "doctor"
+    FAMILY = "family"
+    PERSONAL = "personal"
+    OTHER = "other"
     REASONS = [
         (NOT_MINE, "It should not be here"),
         (WRONG_TIME, "The time is wrong"),
         (WRONG_TYPE, "It should be a break"),
+    ]
+    LEAVE_REASONS = [
+        (DOCTOR, "Doctor"),
+        (FAMILY, "Family"),
+        (PERSONAL, "Personal"),
+        (OTHER, "Other"),
+    ]
+
+    FIX = "fix"
+    EARLY_LEAVE = "early_leave"
+    KINDS = [
+        (FIX, "Fix a punch"),
+        (EARLY_LEAVE, "Leave early"),
     ]
 
     PENDING = "pending"
@@ -172,10 +191,15 @@ class FixRequest(models.Model):
     ]
 
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="fix_requests")
+    kind = models.CharField(max_length=12, choices=KINDS, default=FIX, db_index=True)
+    # An early-leave request has no punch yet: the punch happens at the kiosk later.
     punch = models.ForeignKey(
-        AttendanceRecord, on_delete=models.PROTECT, related_name="fix_requests"
+        AttendanceRecord, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="fix_requests",
     )
-    reason = models.CharField(max_length=12, choices=REASONS)
+    reason = models.CharField(max_length=12, choices=REASONS + LEAVE_REASONS)
+    # The time the person asks to leave at, for an early-leave request.
+    leave_at = models.TimeField(null=True, blank=True)
     note = models.CharField(max_length=200, blank=True)
     status = models.CharField(max_length=10, choices=STATUSES, default=PENDING)
     requested_at = models.DateTimeField(auto_now_add=True, db_index=True)
@@ -195,7 +219,7 @@ class FixRequest(models.Model):
         indexes = [models.Index(fields=["status", "requested_at"], name="fix_status_time_idx")]
 
     def __str__(self):
-        return f"{self.employee.name} {self.punch_id} ({self.reason}, {self.status})"
+        return f"{self.employee.name} {self.kind} {self.punch_id or ''} ({self.reason}, {self.status})"
 
 
 class AuditLog(models.Model):

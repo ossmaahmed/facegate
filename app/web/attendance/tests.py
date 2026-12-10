@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from attendance import face_client, services
 from attendance.auth import EMPLOYEE_COOKIE
-from attendance.models import AttendanceRecord, Employee, LeaveRequest, Schedule
+from attendance.models import AttendanceRecord, Employee, FixRequest, LeaveRequest, Schedule
 
 
 ADMIN_LOGIN = {"username": "admin", "password": "test-pass"}
@@ -720,6 +720,11 @@ class ScanRuleTests(TestCase):
         self.record(AttendanceRecord.CHECK_IN, 9, 0)
         with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 30)):
             record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
+        # More than 30 minutes before the shift ends with no approved request asks first.
+        self.assertEqual(status, "confirm")
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 9, 30)):
+            record, status, _ = services.record_punch(
+                self.employee.id, AttendanceRecord.CHECK_OUT, 0.9, confirm=True)
         self.assertIsNone(status)
         self.assertEqual(record.kind, AttendanceRecord.CHECK_OUT)
 
@@ -898,7 +903,7 @@ class VerifyTests(TestCase):
         self.assertEqual(punch("check_in", 9, 0)["kind"], "check_in")
         self.assertEqual(punch("break_start", 13, 10)["kind"], "break_start")
         self.assertEqual(punch("break_end", 13, 40)["kind"], "break_end")
-        self.assertEqual(punch("check_out", 17, 0)["kind"], "check_out")
+        self.assertEqual(punch("check_out", 17, 0, confirm=True)["kind"], "check_out")
         refused = punch("check_in", 17, 10)
         self.assertFalse(refused["ok"])
         self.assertEqual(refused["reason"], "not_now")
@@ -1039,9 +1044,11 @@ class MyAttendanceTests(TestCase):
         self.assertNotContains(response, "Omar Adel")
 
     def test_page_has_the_camera_controls(self):
+        # The camera is not a separate card any more: a tap on the punch button opens it
+        # inside the one card, so the page carries the frame and the script that fills it.
         response = self.client.get("/me")
-        for fragment in ('id="start-camera"', 'id="stop-camera"', 'id="scan-again"',
-                         "js/scanner.js", "js/me.js"):
+        for fragment in ('id="calm-primary"', 'id="calm-camera"', 'id="video"',
+                         'id="camera-status"', "js/scanner.js", "js/me.js"):
             self.assertContains(response, fragment)
 
     def test_a_day_is_read_from_the_snapshot_on_its_records(self):
@@ -1727,7 +1734,7 @@ class NotStartedDayTests(TestCase):
         client.post("/login", {"username": self.sara.username, "password": self.password})
         response = client.get("/me")
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Not started")
+        self.assertContains(response, "You have not checked in yet")
 
     def test_a_scan_later_in_the_day_still_reads_normally(self):
         freeze_clock(self, at(self.today, 9, 5))
@@ -1909,7 +1916,7 @@ class NotStartedTests(TestCase):
         employee, password = self.make_hire("New Hire", self.today)
         client = Client()
         client.post("/login", {"username": employee.username, "password": password})
-        self.assertContains(client.get("/me"), "Not yet started")
+        self.assertContains(client.get("/me"), "You have not checked in yet")
 
     def test_the_archive_month_view_shows_not_yet_started(self):
         employee, _ = self.make_hire("Gone Soon", self.today)
@@ -2110,7 +2117,7 @@ class TurnPlumbingTests(SimpleTestCase):
         for name in ("me.js", "kiosk.js"):
             source = (static / name).read_text()
             self.assertNotIn("data.note", source, name)
-            self.assertIn("Turn your head a little further", source, name)
+            self.assertIn("Turn your head to your", source, name)
 
     def test_no_page_still_watches_for_a_blink(self):
         static = self.app / "web" / "attendance" / "static" / "js"
@@ -2695,3 +2702,265 @@ class RemovePhotoTests(TestCase):
     def test_removing_needs_the_owner(self):
         response = post_json(Client(), f"/api/employees/{self.employee.id}/photo/remove", {})
         self.assertEqual(response.status_code, 401)
+
+
+class EarlyLeaveTests(TestCase):
+    """Leaving early: the person asks, the owner answers, and the check-out stays quiet.
+
+    Shift 09:00-17:00. Nothing in this flow writes a punch: the person still checks out at
+    the kiosk, and an approved request only decides whether the check-out is asked about.
+    """
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, password = make_employee()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+        self.client = Client()
+        self.client.post("/login", {"username": self.employee.username, "password": password})
+        self.owner = Client()
+        login_owner(self.owner)
+
+    def check_in(self, hour=9, minute=0):
+        now = at(self.today, hour, minute)
+        with mock.patch("attendance.services.timezone.now", return_value=now):
+            record, status, _ = services.record_punch(
+                self.employee.id, AttendanceRecord.CHECK_IN, 0.9)
+        self.assertIsNone(status)
+        return record
+
+    def test_asking_to_leave_early_writes_no_punch_and_waits_for_the_owner(self):
+        self.check_in()
+        response = post_json(self.client, "/api/me/early-leave",
+                             {"leave_at": "15:30", "reason": "doctor", "note": "clinic"})
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
+        fix = FixRequest.objects.get()
+        self.assertEqual(fix.kind, FixRequest.EARLY_LEAVE)
+        self.assertEqual(fix.status, FixRequest.PENDING)
+        self.assertEqual(fix.leave_at, dt.time(15, 30))
+        self.assertIsNone(fix.punch)
+        self.assertIn("Waiting for the owner", body["guide"]["banner"]["text"])
+        self.assertEqual(body["guide"]["banner"]["kind"], "muted")
+
+    def test_the_time_is_twenty_four_hour_and_a_bad_time_is_refused(self):
+        self.check_in()
+        bad = post_json(self.client, "/api/me/early-leave",
+                        {"leave_at": "3:30 PM", "reason": "doctor"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("HH:MM", bad.json()["message"])
+        self.assertFalse(FixRequest.objects.exists())
+        good = post_json(self.client, "/api/me/early-leave",
+                         {"leave_at": "15:30", "reason": "family"})
+        self.assertTrue(good.json()["ok"])
+        self.assertEqual(FixRequest.objects.get().leave_at, dt.time(15, 30))
+
+    def test_only_one_request_a_day(self):
+        self.check_in()
+        post_json(self.client, "/api/me/early-leave", {"leave_at": "15:30", "reason": "doctor"})
+        again = post_json(self.client, "/api/me/early-leave", {"leave_at": "16:00", "reason": "doctor"})
+        self.assertEqual(again.status_code, 400)
+        self.assertEqual(FixRequest.objects.count(), 1)
+
+    def test_the_owner_approves_and_the_punches_are_untouched(self):
+        self.check_in()
+        post_json(self.client, "/api/me/early-leave", {"leave_at": "15:30", "reason": "doctor"})
+        fix = FixRequest.objects.get()
+        answer = post_json(self.owner, f"/api/fix/{fix.id}/decide", {"approve": True})
+        self.assertTrue(answer.json()["ok"])
+        fix.refresh_from_db()
+        self.assertEqual(fix.status, FixRequest.APPROVED)
+        self.assertEqual(fix.decided_by, "admin")
+        # The day is still one check-in: the yes is permission, not a record.
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
+        self.assertFalse(AttendanceRecord.objects.filter(voided=True).exists())
+        page = self.client.get("/me")
+        self.assertContains(page, "Leaving at 15:30 was approved")
+
+    def test_the_owner_rejects_and_the_page_says_nothing_about_a_yes(self):
+        self.check_in()
+        post_json(self.client, "/api/me/early-leave", {"leave_at": "15:30", "reason": "personal"})
+        fix = FixRequest.objects.get()
+        answer = post_json(self.owner, f"/api/fix/{fix.id}/decide", {"approve": False})
+        self.assertTrue(answer.json()["ok"])
+        fix.refresh_from_db()
+        self.assertEqual(fix.status, FixRequest.REJECTED)
+        page = self.client.get("/me")
+        self.assertNotContains(page, "was approved")
+
+    def test_a_check_out_more_than_thirty_minutes_early_asks_first(self):
+        self.check_in()
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 15, 0)):
+            record, status, extra = services.record_punch(
+                self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
+        self.assertIsNone(record)
+        self.assertEqual(status, "confirm")
+        self.assertIn("Leave early?", extra["guard"]["title"])
+        self.assertIn("2h 00m", extra["guard"]["body"])
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
+        # Saying yes records it, once.
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 15, 0)):
+            record, status, _ = services.record_punch(
+                self.employee.id, AttendanceRecord.CHECK_OUT, 0.9, confirm=True)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_OUT)
+
+    def test_an_approved_request_lets_the_same_check_out_pass_without_a_question(self):
+        self.check_in()
+        post_json(self.client, "/api/me/early-leave", {"leave_at": "15:00", "reason": "doctor"})
+        fix = FixRequest.objects.get()
+        post_json(self.owner, f"/api/fix/{fix.id}/decide", {"approve": True})
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 15, 0)):
+            record, status, _ = services.record_punch(
+                self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_OUT)
+
+    def test_checking_out_less_than_thirty_minutes_early_never_asks(self):
+        self.check_in()
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 16, 40)):
+            record, status, _ = services.record_punch(
+                self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.CHECK_OUT)
+
+    def test_the_day_is_marked_left_early_with_the_minutes(self):
+        self.check_in()
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 15, 0)):
+            services.record_punch(self.employee.id, AttendanceRecord.CHECK_OUT, 0.9, confirm=True)
+        detail = services.day_detail(self.employee, self.today)
+        self.assertEqual(detail["left_early_minutes"], 120)
+        self.assertEqual(detail["left_early"], "2h 00m")
+        guide = services.day_guide(self.employee)
+        self.assertEqual(guide["left_early_minutes"], 120)
+        self.assertEqual(guide["line"], "You checked out 2h 00m early")
+        # The owner's log of the day carries the same mark.
+        rows = [r for r in services.day_summary(self.today)["per_employee"] if r["employee_id"] == self.employee.id]
+        self.assertEqual(rows[0]["left_early"], "2h 00m")
+        self.assertEqual(rows[0]["left_early_minutes"], 120)
+
+    def test_a_check_out_on_time_is_not_marked_early(self):
+        self.check_in()
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 17, 2)):
+            services.record_punch(self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
+        detail = services.day_detail(self.employee, self.today)
+        self.assertEqual(detail["left_early_minutes"], 0)
+        self.assertEqual(services.day_guide(self.employee)["line"], "You checked out on time")
+
+
+class CalmPageTests(TestCase):
+    """The one card, and the rules it keeps."""
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, password = make_employee()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+        self.client = Client()
+        self.client.post("/login", {"username": self.employee.username, "password": password})
+
+    def punch(self, kind, hour, minute):
+        now = at(self.today, hour, minute)
+        with mock.patch("attendance.services.timezone.now", return_value=now):
+            record, status, _ = services.record_punch(self.employee.id, kind, 0.9, confirm=True)
+        return record
+
+    def test_the_first_state_offers_one_button_and_one_sentence(self):
+        freeze_clock(self, at(self.today, 8, 52))
+        guide = services.day_guide(self.employee)
+        self.assertEqual(guide["state"], "idle")
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.CHECK_IN)
+        self.assertEqual(guide["say"], "You have not checked in yet.")
+        self.assertEqual(guide["big"]["value"], "08:52")
+        page = self.client.get("/me")
+        self.assertContains(page, 'id="calm-primary"')
+        self.assertContains(page, "08:52")
+
+    def test_no_reminder_and_no_countdown_writes_anything(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        # A break window opening in five minutes is a banner, not a record.
+        freeze_clock(self, at(self.today, 12, 56))
+        guide = services.day_guide(self.employee)
+        self.assertEqual(guide["reminder"]["kind"], "break_soon")
+        self.assertEqual(guide["reminder"]["text"], "Your break window opens in 5 minutes")
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_START)
+        self.assertEqual(AttendanceRecord.objects.count(), 1)
+
+    def test_the_break_countdown_starts_on_the_tap(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        freeze_clock(self, at(self.today, 13, 10))
+        self.assertIsNone(services.day_guide(self.employee)["countdown"])
+        self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        freeze_clock(self, at(self.today, 13, 12))
+        countdown = services.day_guide(self.employee)["countdown"]
+        self.assertEqual(countdown["total_seconds"], 60 * 60)
+        self.assertEqual(countdown["seconds_left"], 58 * 60)
+        self.assertEqual(countdown["ends_at"], "14:10")
+
+    def test_skipping_the_break_costs_nothing(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.CHECK_OUT, 17, 0)
+        detail = services.day_detail(self.employee, self.today)
+        self.assertEqual(detail["net"], "8h 00m")
+        self.assertEqual(services.day_guide(self.employee)["state"], "done")
+
+    def test_the_closed_day_says_what_the_number_does_not(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.CHECK_OUT, 17, 2)
+        freeze_clock(self, at(self.today, 17, 30))
+        guide = services.day_guide(self.employee)
+        self.assertEqual(guide["big"]["value"], "17:02")
+        self.assertEqual(guide["line"], "You checked out on time")
+        self.assertIsNone(guide["primary"])
+
+    def test_the_five_minute_reminder_is_a_sentence_on_the_page(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        freeze_clock(self, at(self.today, 12, 56))
+        page = self.client.get("/me")
+        self.assertContains(page, "Your break window opens in 5 minutes")
+        self.assertContains(page, "Start break")
+
+    def test_no_field_in_the_app_is_a_native_time_control(self):
+        # The browser's own time control printed 03:30 PM in a page that is 24-hour
+        # everywhere else, so no template hands a time to the browser any more.
+        for template in pathlib.Path("attendance/templates/attendance").glob("*.html"):
+            source = template.read_text()
+            self.assertNotIn('type="time"', source, template.name)
+        for script in pathlib.Path("attendance/static/js").glob("*.js"):
+            self.assertNotIn("type=\\'time\\'", script.read_text(), script.name)
+
+    def test_a_punch_with_no_scan_never_says_the_check_took_too_long(self):
+        response = post_json(self.client, "/api/punch", {"kind": AttendanceRecord.CHECK_IN})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["reason"], "no_scan")
+        self.assertEqual(response.json()["message"], "Look at the camera to confirm it is you.")
+
+
+class OwnerEarlyLeaveCardTests(TestCase):
+    """The owner's side of leaving early: a card of its own, and no punch written by a yes."""
+
+    def setUp(self):
+        self.owner = Client()
+        login_owner(self.owner)
+        self.employee, password = make_employee()
+        self.today = timezone.localdate()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+
+    def test_the_dashboard_lists_a_leaving_early_request_apart_from_punch_fixes(self):
+        FixRequest.objects.create(employee=self.employee, kind=FixRequest.EARLY_LEAVE,
+                                  reason="doctor", leave_at=dt.time(15, 30))
+        page = self.owner.get("/admin")
+        self.assertContains(page, "Leaving early")
+        self.assertContains(page, "15:30")
+        self.assertContains(page, "Doctor")
+        # It is not in the punch-fix card, which is about records that already exist.
+        self.assertEqual(services.fix_request_rows(pending_only=True), [])
+
+    def test_an_approved_early_leave_is_never_counted_as_a_punch_fix(self):
+        fix = FixRequest.objects.create(employee=self.employee, kind=FixRequest.EARLY_LEAVE,
+                                        reason="family", leave_at=dt.time(16, 0))
+        post_json(self.owner, f"/api/fix/{fix.id}/decide", {"approve": True})
+        self.assertEqual(services.fix_request_rows(answered_only=True), [])
+        answered = services.fix_request_rows(answered_only=True, kind=FixRequest.EARLY_LEAVE)
+        self.assertEqual(answered[0]["status"], FixRequest.APPROVED)
+        self.assertEqual(answered[0]["leave_at"], "16:00")

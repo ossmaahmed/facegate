@@ -1,416 +1,568 @@
-/* My attendance: choose your punch, fix a punch that came out wrong, ask for a day off.
+/* The calm page: one number, one sentence, one button.
 
-   The punch buttons work on this page because you signed in with your own password. The
-   camera is there for anyone who prefers to confirm with their face: a scan then hands the
-   same buttons a face token, and nothing is recorded until a button is tapped. */
-(function () {
-  const jump = document.getElementById('week-jump');
-  if (!jump) return;
-  jump.addEventListener('change', (event) => {
-    const form = event.target.form;
-    if (!form) return;
-    if (form.requestSubmit) form.requestSubmit();
-    else form.submit();
-  });
-})();
+   Two rules run through this file. Nothing writes itself: the countdown only counts, the
+   reminders only change what the page offers, and a punch happens when a finger lands on
+   it. And every time on the page is 24-hour, because it is printed from the server's own
+   HH:MM and never handed to the browser's locale. */
+window.FaceGateMe = (function () {
+  const { postJSON, initials } = window.FaceGate;
+  const byId = (id) => document.getElementById(id);
 
-(function () {
-  const { postJSON, getJSON } = window.FaceGate;
-  const statusEl = document.getElementById('camera-status');
-  const startBtn = document.getElementById('start-camera');
-  const stopBtn = document.getElementById('stop-camera');
-  const scanBtn = document.getElementById('scan-now');
-  const chip = document.getElementById('cam-chip');
-  const nextStep = document.getElementById('today-next');
-  const msgEl = document.getElementById('punch-msg');
-  const listEl = document.getElementById('punch-list');
+  const ICONS = {
+    check_in: '<path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/>',
+    break_start: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    break_end: '<circle cx="12" cy="12" r="9"/><path d="M8 12l3 3 5-6"/>',
+    check_out: '<path d="M9 3H5a2 2 0 00-2 2v14a2 2 0 002 2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/>',
+  };
 
-  function setButtons(running) {
-    startBtn.hidden = running;
-    stopBtn.hidden = !running;
-    scanBtn.hidden = !running;
-    chip.hidden = !running;
+  let guide = null;
+  let token = null;
+  let busy = false;
+  let countdownTimer = null;
+  let countdownLeft = 0;
+  let countdownTotal = 0;
+  let pendingKind = null;
+  let undoToken = '';
+  let undoTimer = null;
+  let undoLeft = 0;
+  let lastFocus = Date.now();
+
+  function say(text) {
+    const el = byId('calm-msg');
+    if (el) el.textContent = text || '';
   }
 
-  let lastLine = { text: 'Camera off', state: 'idle' };
+  function clockNow() {
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    return pad(now.getHours()) + ':' + pad(now.getMinutes());
+  }
+
+  /* ---------- painting the card from the server's payload ---------- */
+
+  function paint(next) {
+    if (!next) return;
+    guide = next;
+    const root = byId('calm');
+    if (root) root.dataset.state = next.state || '';
+    const day = byId('calm-day');
+    if (day) day.textContent = next.date_label || '';
+
+    const banner = byId('calm-banner');
+    const bannerText = byId('calm-banner-text');
+    if (banner) {
+      banner.hidden = !next.banner;
+      banner.className = 'banner-line' + (next.banner && next.banner.kind === 'muted' ? ' warn' : '');
+      if (bannerText) bannerText.textContent = next.banner ? next.banner.text : '';
+    }
+
+    const reminder = byId('calm-reminder');
+    if (reminder) {
+      reminder.hidden = !next.reminder;
+      byId('calm-reminder-text').textContent = next.reminder ? next.reminder.text : '';
+      byId('calm-reminder-detail').textContent = (next.reminder && next.reminder.detail) || '';
+    }
+
+    const clock = byId('calm-clock');
+    if (clock) {
+      clock.textContent = next.big ? next.big.value : '';
+      clock.className = 'calm-clock' + (next.state === 'done' ? ' small' : '');
+    }
+    const under = byId('calm-under');
+    if (under) under.textContent = next.big ? next.big.label : '';
+    const line = byId('calm-say');
+    if (line) line.textContent = next.say || '';
+
+    const primary = byId('calm-primary');
+    if (primary) {
+      primary.hidden = !next.primary;
+      primary.dataset.kind = next.primary ? next.primary.kind : '';
+      byId('calm-primary-label').textContent = next.primary ? next.primary.label : '';
+      const icon = primary.querySelector('svg');
+      if (icon && next.primary) icon.innerHTML = ICONS[next.primary.kind] || ICONS.check_in;
+    }
+
+    const facts = byId('calm-facts');
+    if (facts) {
+      facts.innerHTML = '';
+      (next.facts || []).forEach((fact) => {
+        const span = document.createElement('span');
+        span.textContent = fact.k + ' ';
+        const b = document.createElement('b');
+        b.className = 'num';
+        b.textContent = fact.v;
+        span.appendChild(b);
+        facts.appendChild(span);
+      });
+    }
+
+    const fixLink = byId('calm-fix');
+    if (fixLink) fixLink.hidden = next.state === 'idle';
+    const leaveLink = byId('calm-leave');
+    if (leaveLink) {
+      leaveLink.hidden = !(next.links || []).some((l) => l.action === 'leave');
+    }
+
+    if (next.countdown) startCountdown(next.countdown.seconds_left, next.countdown.total_seconds);
+    else stopCountdown();
+  }
+
+  function startCountdown(left, total) {
+    countdownLeft = Math.max(0, left | 0);
+    countdownTotal = Math.max(1, total | 0);
+    const bar = byId('calm-bar');
+    if (bar) bar.hidden = false;
+    tickCountdown();
+    if (countdownTimer) clearInterval(countdownTimer);
+    // A counter, nothing else. It never records the end of a break.
+    countdownTimer = setInterval(tickCountdown, 1000);
+  }
+
+  function tickCountdown() {
+    const fill = byId('calm-bar-fill');
+    if (fill) {
+      const pct = Math.max(0, Math.min(100, (countdownLeft / countdownTotal) * 100));
+      fill.style.width = pct.toFixed(1) + '%';
+    }
+    if (countdownLeft <= 0) {
+      stopCountdown();
+      return;
+    }
+    countdownLeft -= 1;
+    const clock = byId('calm-clock');
+    if (clock && guide && guide.state === 'break') {
+      const m = Math.floor(countdownLeft / 60);
+      const s = countdownLeft % 60;
+      clock.textContent = String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+    }
+  }
+
+  function stopCountdown() {
+    if (countdownTimer) clearInterval(countdownTimer);
+    countdownTimer = null;
+    const bar = byId('calm-bar');
+    if (bar) bar.hidden = true;
+  }
+
+  async function refresh() {
+    try {
+      const res = await fetch('/api/me/today', { headers: { Accept: 'application/json' } });
+      const data = await res.json();
+      if (data && data.guide) paint(data.guide);
+    } catch (err) {
+      /* A failed repaint leaves the last good card on screen, which is still true. */
+    }
+  }
+
+  /* ---------- the camera opens where the tap happened ---------- */
+
+  let scanner = null;
+  let wantedKind = null;
   let watching = false;
 
-  function say(text, state) {
-    lastLine = { text: text, state: state || 'idle' };
-    if (!statusEl) return;
-    statusEl.textContent = lastLine.text;
-    statusEl.dataset.state = lastLine.state;
+  function cameraProblem() {
+    if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
+      return 'This device has no camera. Use the kiosk at the entrance, or ask the owner to fix a punch.';
+    }
+    return '';
   }
 
-  function message(text) {
-    if (msgEl) msgEl.textContent = text || '';
+  async function openCamera() {
+    const problem = cameraProblem();
+    if (problem) {
+      say(problem);
+      return false;
+    }
+    const slot = byId('calm-camera');
+    if (slot) slot.hidden = false;
+    const video = byId('video');
+    try {
+      await window.FaceGate.startCamera(video);
+    } catch (err) {
+      say('The camera did not start. Check the browser permission, or use the kiosk at the entrance.');
+      return false;
+    }
+    scanner = window.FaceGateScanner.mount({
+      video: video,
+      statusEl: byId('camera-status'),
+      stopAfterResult: true,
+      onState: (state) => { if (state === 'off' && !busy) closeCamera(); },
+      onResult: handleScan,
+    });
+    scanner.start();
+    say('Look at the camera to confirm it is you');
+    return true;
   }
 
-  const punch = window.FaceGatePunch.create({
-    onPanel: (panel) => { if (nextStep && panel.note) nextStep.textContent = panel.note; },
-    onMessage: message,
-  });
+  function closeCamera() {
+    if (scanner) scanner.stop('manual');
+    scanner = null;
+    window.FaceGate.stopStream(byId('video'));
+    const slot = byId('calm-camera');
+    if (slot) slot.hidden = true;
+    const status = byId('camera-status');
+    if (status) {
+      status.textContent = 'Camera off';
+      status.dataset.state = 'idle';
+    }
+  }
 
-  const scanner = window.FaceGateScanner.mount({
-    video: document.getElementById('video'),
-    statusEl: statusEl,
-    stopAfterResult: true,
-    onState: (state, reason) => {
-      const on = state === 'on';
-      setButtons(on);
-      if (!on) {
-        if (reason === 'result') {
-          say(lastLine.text, lastLine.state);
-          return;
-        }
-        if (state === 'error') {
-          say('Camera unavailable', 'error');
-          if (nextStep) nextStep.textContent = 'The camera could not start: ' + (reason || 'unknown reason') + '.';
-          return;
-        }
-        say(reason === 'idle'
-          ? 'Camera stopped after two minutes idle'
-          : 'Camera off', 'idle');
-      }
-    },
-    onResult: handle,
-  });
-
-  function handle(response, data) {
+  function handleScan(response, data) {
     if (!response) {
-      say('Camera or network error', 'error');
+      say('The check did not go through. Try again.');
       return;
     }
     if (response.status === 401) {
       window.location = '/login?next=/me';
       return;
     }
-    if (response.ok && data.match && data.panel) {
-      punch.setToken(data.token);
-      punch.show(data.panel);
-      say('Face matched', 'ok');
-      message('Face matched. Choose the punch you mean.');
-      return;
-    }
-    if (data.reason === 'not_you') {
-      say('Not your account', 'warn');
-      message(data.message || 'That is not the face on this account.');
+    if (response.ok && data.match && data.token) {
+      token = data.token;
+      say('That is you.');
+      const kind = wantedKind;
+      wantedKind = null;
+      closeCamera();
+      punch(kind, false);
       return;
     }
     if (data.reason === 'turn_needed') {
       watchTurn(data.token, data.direction);
       return;
     }
-    if (response.status === 502 || data.reason === 'face_service_down') {
-      say('Face service unavailable', 'error');
+    if (data.reason === 'face_service_down' || response.status === 502) {
+      say('The face check is not answering. Use the kiosk at the entrance.');
       return;
     }
-    say('Looking for a face', 'idle');
+    say(reasonText(data.reason));
   }
 
-  function watchTurn(token, direction) {
-    if (watching) return;
+  function watchTurn(liveToken, direction) {
+    if (watching || !scanner || !liveToken) return;
+    watching = true;
     scanner.pause(true);
     const ask = 'Turn your head to your ' + (direction === 'left' ? 'left' : 'right') + '.';
-    say('Turn your head', 'warn');
-    message(ask + ' A printed photo cannot turn.');
-    if (!token) return;
-    watching = true;
-    scanner.watchTurn(token, direction, {
+    say(ask);
+    scanner.watchTurn(liveToken, direction, {
       tries: 2,
-      onTrying: (attempt) => {
-        say('Watching for the turn', 'warn');
-        message(attempt === 1 ? ask : 'One more time: ' + ask);
+      onTrying: () => say(ask),
+      onTurned: (turned) => {
+        watching = false;
+        token = turned || liveToken;
+        const kind = wantedKind;
+        wantedKind = null;
+        closeCamera();
+        punch(kind, false);
       },
-      onTurned: () => say('Turn seen, checking...', 'ok'),
-      onMiss: () => {
-        say("Didn't catch the turn", 'warn');
-        message('Turn your head a little further and hold it for a moment.');
+      onMiss: () => say("Didn't catch the turn. Turn a little further and hold it."),
+      onGiveUp: () => {
+        watching = false;
+        scanner.pause(false);
+        say('No turn seen. Tap the button to try again.');
       },
-      onGiveUp: (last) => {
-        say('No turn seen', 'warn');
-        message((last && last.reason === 'frozen')
-          ? 'The camera sees no movement. Stand in the oval, check the light, then press Scan now.'
-          : 'No turn seen. Press Scan now to try again.');
-      },
-      onStopped: () => {
-        say('Camera off', 'idle');
-        message('The camera stopped. Press Start camera to try again.');
-      },
-      onError: (err) => {
-        const expired = err && err.reason === 'expired';
-        say(expired ? 'Starting again' : 'Camera or network error', expired ? 'warn' : 'error');
-      },
-      onResult: (response, data) => {
-        if (response && response.ok && data.turn && data.panel) {
-          punch.setToken(data.token);
-          punch.show(data.panel);
-          say('Face matched', 'ok');
-          message('Face matched. Choose the punch you mean.');
-        }
-      },
-      onDone: () => { watching = false; scanner.pause(false); },
+      onStopped: () => { watching = false; closeCamera(); },
+      onError: () => { watching = false; say('The turn check did not go through. Try again.'); },
     });
   }
 
-  /* ---------- today's punches ---------- */
-
-  function escapeText(value) {
-    const div = document.createElement('div');
-    div.textContent = value == null ? '' : String(value);
-    return div.innerHTML;
+  function reasonText(reason) {
+    if (reason === 'not_you') return 'That is not the face on file for this account.';
+    if (reason === 'no_face' || reason === 'no_face_found') {
+      return 'No face in the picture. Look at the camera and try again.';
+    }
+    return 'Look at the camera to confirm it is you';
   }
 
-  function renderPunches(rows) {
-    if (!listEl) return;
-    const items = (rows || []).map((row) => {
-      const voided = row.voided
-        ? ' <span class="punch-void">replaced</span>' : '';
-      const meta = row.fix_status === 'pending'
-        ? 'Waiting for the owner to answer'
-        : (row.meta || '');
-      const right = row.fix_status === 'pending'
-        ? '<span class="badge badge-warn"><span class="dot"></span>Waiting</span>'
-        : (row.voided ? ''
-          : '<button class="punch-fix" type="button" data-fix="' + row.id + '" data-when="'
-            + escapeText(row.time) + '" data-kind="' + escapeText(row.kind) + '">Fix</button>');
-      return '<div class="punch-item' + (row.voided ? ' is-void' : '') + '" data-punch="' + row.id + '">'
-        + '<div class="punch-time num">' + escapeText(row.time) + '</div>'
-        + '<div class="punch-what"><div class="punch-label">' + escapeText(row.label) + voided
-        + '</div><div class="punch-meta">' + escapeText(meta) + '</div></div>'
-        + '<div class="spacer"></div>' + right + '</div>';
-    });
-    if (!items.length) items.push('<div class="feed-empty">Nothing recorded yet today.</div>');
-    const primary = document.getElementById('punch-primary');
-    const nextLabel = primary && !primary.hidden ? primary.querySelector('span').textContent : '';
-    items.push('<div class="punch-item is-empty"><div class="punch-time num">--:--</div>'
-      + '<div class="punch-what"><div class="punch-label">Not recorded yet</div>'
-      + '<div class="punch-meta">' + (nextLabel ? escapeText(nextLabel) + ' when you are ready.'
-        : 'Nothing more to record today.') + '</div></div></div>');
-    listEl.innerHTML = items.join('');
-  }
+  /* ---------- the punch itself ---------- */
 
-  async function refreshToday() {
-    let res;
+  async function punch(kind, confirm) {
+    if (!kind || busy) return;
+    busy = true;
+    const primary = byId('calm-primary');
+    if (primary) primary.disabled = true;
     try {
-      res = await getJSON('/api/me/today');
-    } catch (err) {
+      const res = await postJSON('/api/punch', { token: token || undefined, kind: kind, confirm: !!confirm });
+      const data = (res && res.data) || {};
+      if (data.confirm) {
+        askGuard(kind, data.guard || {});
+        return;
+      }
+      if (!data.ok) {
+        say(data.message || 'That did not go through. Try again.');
+        token = null;
+        return;
+      }
+      token = null;
+      showReceipt(data.receipt, data.undo_token);
+      if (data.guide) paint(data.guide);
+      else refresh();
+    } finally {
+      busy = false;
+      if (primary) primary.disabled = false;
+    }
+  }
+
+  /* ---------- the question before an odd punch ---------- */
+
+  function askGuard(kind, guard) {
+    pendingKind = kind;
+    const sheet = byId('guard');
+    byId('guard-title').textContent = guard.title || 'Are you sure?';
+    byId('guard-sub').textContent = guard.chip || '';
+    byId('guard-body').textContent = guard.body || '';
+    byId('guard-chip').textContent = '';
+    byId('guard-chip').hidden = true;
+    byId('guard-cancel').textContent = guard.cancel || 'Cancel';
+    byId('guard-confirm').textContent = guard.confirm || 'Yes';
+    byId('guard-foot').textContent = guard.footnote || '';
+    sheet.hidden = false;
+  }
+
+  function closeGuard() {
+    byId('guard').hidden = true;
+    pendingKind = null;
+  }
+
+  /* ---------- the receipt, with the undo it still offers ---------- */
+
+  function showReceipt(receipt, undo) {
+    if (!receipt) return;
+    undoToken = undo || '';
+    byId('receipt-title').textContent = receipt.verb || 'Recorded';
+    byId('receipt-sub').textContent = receipt.date_label || '';
+    byId('receipt-time').textContent = receipt.time || '';
+    byId('receipt-line').textContent = receipt.line || '';
+    const undoBtn = byId('receipt-undo');
+    undoBtn.hidden = !undoToken;
+    byId('receipt').hidden = false;
+    undoLeft = 60;
+    if (undoTimer) clearInterval(undoTimer);
+    undoTimer = setInterval(() => {
+      undoLeft -= 1;
+      byId('receipt-count').textContent = undoLeft > 0 ? 'Undo stays open for ' + undoLeft + ' seconds.' : 'The undo window has closed.';
+      if (undoLeft <= 0) {
+        clearInterval(undoTimer);
+        undoBtn.hidden = true;
+      }
+    }, 1000);
+  }
+
+  function closeReceipt() {
+    byId('receipt').hidden = true;
+    if (undoTimer) clearInterval(undoTimer);
+    undoTimer = null;
+  }
+
+  async function undoPunch() {
+    if (!undoToken) return;
+    const res = await postJSON('/api/punch/undo', { token: undoToken });
+    const data = (res && res.data) || {};
+    if (data.ok) {
+      undoToken = '';
+      closeReceipt();
+      say(data.message || 'That punch was taken back.');
+      refresh();
+    } else {
+      say(data.message || 'The undo window has closed.');
+    }
+  }
+
+  /* ---------- asking to leave early ---------- */
+
+  function openLeaveSheet() {
+    const sheet = byId('leave-sheet');
+    byId('leave-early-msg').textContent = '';
+    if (guide && guide.shift_end_24) {
+      const field = byId('leave-at');
+      if (field && !field.value) field.value = guide.shift_end_24;
+    }
+    sheet.hidden = false;
+    const field = byId('leave-at');
+    if (field) field.focus();
+  }
+
+  async function sendLeave(event) {
+    event.preventDefault();
+    const at = (byId('leave-at').value || '').trim();
+    if (!/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(at)) {
+      byId('leave-early-msg').textContent = 'Write the time as HH:MM, for example 15:30.';
       return;
     }
-    if (!res || !res.ok || !res.data || typeof res.data !== 'object') return;
-    const data = res.data;
-    const line = document.getElementById('today-line');
-    if (line && data.shift) {
-      line.textContent = 'Your shift ' + data.shift
-        + (data.break_window ? ', break ' + data.break_window : '');
-    }
-    const paint = (id, value) => {
-      const el = document.getElementById(id);
-      if (el && typeof value === 'string' && value.trim()) el.textContent = value;
-    };
-    paint('today-break', data.break_window);
-    paint('today-break-taken', data.break_taken);
-    paint('today-check-out', data.check_out);
-    paint('today-net', data.net);
-    const reminder = document.getElementById('today-reminder');
-    if (reminder) {
-      reminder.textContent = data.reminder || '';
-      reminder.hidden = !data.reminder;
-    }
-    if (data.panel) punch.show(data.panel);
-    renderPunches(data.punches);
-  }
-
-  /* ---------- Fix sheet ---------- */
-
-  const sheet = document.getElementById('fix-sheet');
-  const fixForm = document.getElementById('fix-form');
-  const fixSub = document.getElementById('fix-sub');
-  const fixMsg = document.getElementById('fix-msg');
-  const fixCancel = document.getElementById('fix-cancel');
-  let fixPunchId = null;
-
-  function openFix(id, when, kind) {
-    fixPunchId = id;
-    if (fixSub) fixSub.textContent = (kind ? kind.replace('_', ' ') : 'Punch') + ' at ' + when + ' · ' + new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
-    if (fixMsg) fixMsg.textContent = '';
-    if (sheet) sheet.hidden = false;
-  }
-
-  function closeFix() {
-    if (sheet) sheet.hidden = true;
-    fixPunchId = null;
-  }
-
-  if (listEl) {
-    listEl.addEventListener('click', (event) => {
-      const btn = event.target.closest('[data-fix]');
-      if (btn) openFix(btn.dataset.fix, btn.dataset.when, btn.dataset.kind);
+    const res = await postJSON('/api/me/early-leave', {
+      leave_at: at,
+      reason: byId('leave-reason').value,
+      note: byId('leave-early-note').value || '',
     });
+    const data = (res && res.data) || {};
+    if (data.ok) {
+      byId('leave-sheet').hidden = true;
+      if (data.guide) paint(data.guide);
+      say(data.message || 'Asked. The owner has not answered yet.');
+    } else {
+      byId('leave-early-msg').textContent = data.message || 'That did not go through.';
+    }
   }
-  if (fixCancel) fixCancel.addEventListener('click', closeFix);
-  if (fixForm) {
-    fixForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      if (!fixPunchId) return;
-      const chosen = fixForm.querySelector('input[name=reason]:checked');
-      const note = document.getElementById('fix-note');
-      const send = document.getElementById('fix-send');
-      if (send) send.disabled = true;
-      const res = await postJSON('/api/me/fix', {
-        punch_id: fixPunchId, reason: chosen ? chosen.value : '',
-        note: note ? note.value : '',
+
+  /* ---------- fixing a punch ---------- */
+
+  let fixTarget = null;
+
+  function openFix(punchId, when, kind) {
+    fixTarget = punchId;
+    byId('fix-sub').textContent = when ? (kind || 'Punch') + ' at ' + when : '';
+    byId('fix-msg').textContent = '';
+    byId('fix-sheet').hidden = false;
+  }
+
+  async function sendFix(event) {
+    event.preventDefault();
+    if (!fixTarget) return;
+    const picked = document.querySelector('input[name="reason"]:checked');
+    const res = await postJSON('/api/me/fix', {
+      punch_id: fixTarget,
+      reason: picked ? picked.value : '',
+      note: byId('fix-note').value || '',
+    });
+    const data = (res && res.data) || {};
+    if (data.ok) {
+      byId('fix-sheet').hidden = true;
+      say(data.message || 'Asked. The owner has not answered yet.');
+      refresh();
+    } else {
+      byId('fix-msg').textContent = data.message || 'That did not go through.';
+    }
+  }
+
+  /* ---------- days off ---------- */
+
+  async function sendDayOff(event) {
+    event.preventDefault();
+    const day = byId('leave-day').value;
+    const res = await postJSON('/api/leave', { day: day, note: byId('leave-note').value || '' });
+    const data = (res && res.data) || {};
+    if (data.ok) {
+      byId('leave-msg').textContent = data.message || 'Asked.';
+      window.location.reload();
+    } else {
+      byId('leave-msg').textContent = data.message || 'That did not go through.';
+    }
+  }
+
+  /* ---------- the clock and the tab, never a record ---------- */
+
+  function tickClock() {
+    if (!guide) return;
+    const clock = byId('calm-clock');
+    if (!clock) return;
+    if (guide.state === 'idle' || guide.state === 'in') clock.textContent = clockNow();
+  }
+
+  function setTitle() {
+    if (!guide) return;
+    const bits = { idle: 'Not checked in', in: 'Checked in', break: 'On break', done: 'Day complete' };
+    document.title = (bits[guide.state] || 'My attendance') + ' - FaceGate';
+  }
+
+  function wire() {
+    const primary = byId('calm-primary');
+    if (primary) {
+      primary.addEventListener('click', async () => {
+        const kind = primary.dataset.kind;
+        if (!kind) return;
+        wantedKind = kind;
+        if (!scanner) {
+          const ok = await openCamera();
+          if (!ok) return;
+        }
+        scanner.scan();
       });
-      const data = (res && res.data) || {};
-      if (!res || !res.ok || !data.ok) {
-        if (fixMsg) fixMsg.textContent = data.message || 'That could not be sent.';
-        if (send) send.disabled = false;
-        return;
-      }
-      closeFix();
-      if (note) note.value = '';
-      message(data.message || 'Sent to the owner.');
-      refreshToday();
+    }
+    const stop = byId('calm-camera-stop');
+    if (stop) stop.addEventListener('click', () => { closeCamera(); say(''); });
+    const fix = byId('calm-fix');
+    if (fix) {
+      fix.addEventListener('click', (event) => {
+        event.preventDefault();
+        const item = document.querySelector('#punch-list .punch-fix');
+        if (item) openFix(item.dataset.fix, item.dataset.when, item.dataset.kind);
+        else {
+          const more = byId('calm-punches');
+          if (more) more.open = true;
+          say('Nothing recorded today to fix.');
+        }
+      });
+    }
+    const leave = byId('calm-leave');
+    if (leave) leave.addEventListener('click', (event) => { event.preventDefault(); openLeaveSheet(); });
+    const guardCancel = byId('guard-cancel');
+    if (guardCancel) guardCancel.addEventListener('click', closeGuard);
+    const guardConfirm = byId('guard-confirm');
+    if (guardConfirm) {
+      guardConfirm.addEventListener('click', () => {
+        const kind = pendingKind;
+        closeGuard();
+        if (kind) punch(kind, true);
+      });
+    }
+    const receiptDone = byId('receipt-done');
+    if (receiptDone) receiptDone.addEventListener('click', () => { closeReceipt(); refresh(); });
+    const receiptUndo = byId('receipt-undo');
+    if (receiptUndo) receiptUndo.addEventListener('click', undoPunch);
+    const fixCancel = byId('fix-cancel');
+    if (fixCancel) fixCancel.addEventListener('click', () => { byId('fix-sheet').hidden = true; });
+    const fixForm = byId('fix-form');
+    if (fixForm) fixForm.addEventListener('submit', sendFix);
+    document.querySelectorAll('#punch-list [data-fix]').forEach((btn) => {
+      btn.addEventListener('click', () => openFix(btn.dataset.fix, btn.dataset.when, btn.dataset.kind));
     });
+    const leaveCancel = byId('leave-cancel');
+    if (leaveCancel) leaveCancel.addEventListener('click', () => { byId('leave-sheet').hidden = true; });
+    const leaveForm = byId('leave-early-form');
+    if (leaveForm) leaveForm.addEventListener('submit', sendLeave);
+    const dayOff = byId('leave-form');
+    if (dayOff) dayOff.addEventListener('submit', sendDayOff);
+    // A time field typed by hand: 9:5 becomes 09:05 without the browser's locale clock.
+    const at = byId('leave-at');
+    if (at) {
+      at.addEventListener('blur', () => {
+        const m = at.value.trim().match(/^(\d{1,2}):?(\d{2})?$/);
+        if (!m) return;
+        const h = Math.min(23, parseInt(m[1], 10));
+        const mm = Math.min(59, parseInt(m[2] || '0', 10));
+        at.value = String(h).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+      });
+    }
   }
 
-  /* ---------- leave requests (unchanged behaviour) ---------- */
-
-  const leaveForm = document.getElementById('leave-form');
-  if (leaveForm) {
-    leaveForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const dayInput = document.getElementById('leave-day');
-      const noteInput = document.getElementById('leave-note');
-      const leaveMessage = document.getElementById('leave-msg');
-      const submit = document.getElementById('leave-submit');
-      const day = dayInput ? dayInput.value : '';
-      if (!day) {
-        if (leaveMessage) leaveMessage.textContent = 'Pick a day first.';
-        return;
+  function init() {
+    wire();
+    // Said before the tap, not after it: a device with no camera should not look ready.
+    const problem = cameraProblem();
+    if (problem) say(problem);
+    setTitle();
+    tickClock();
+    setInterval(tickClock, 15000);
+    // The page repaints itself every half minute so a schedule the owner just saved shows
+    // up without a reload. A tab coming back into focus asks once, and never stacks.
+    setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 30000);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFocus > 5000) {
+        lastFocus = Date.now();
+        refresh();
       }
-      submit.disabled = true;
+    });
+    // The card is already on screen, painted by the server. This reads the same payload
+    // back so the countdown and the repaints work from the numbers the server sent.
+    const seed = byId('calm-data');
+    if (seed) {
       try {
-        const res = await postJSON('/api/leave', { day: day, note: noteInput ? noteInput.value : '' });
-        if (res.status === 401) { window.location = '/login?next=/me'; return; }
-        if (!res.ok || !res.data || !res.data.ok) {
-          if (leaveMessage) leaveMessage.textContent = (res.data && res.data.message) || 'That day could not be asked for.';
-          submit.disabled = false;
-          return;
-        }
-        window.location.reload();
+        paint(JSON.parse(seed.textContent));
       } catch (err) {
-        if (leaveMessage) leaveMessage.textContent = 'Network error. Nothing was sent.';
-        submit.disabled = false;
+        /* The server's own markup stands on its own. */
       }
-    });
+    }
   }
 
-  const leaveList = document.getElementById('leave-list');
-  if (leaveList) {
-    const leaveMsg = document.getElementById('leave-msg');
-    const leaveSay = (text) => { if (leaveMsg) leaveMsg.textContent = text; };
-    const rowOf = (id) => leaveList.querySelector('.leave-item[data-leave="' + id + '"]');
-    const formOf = (id) => document.getElementById('leave-edit-' + id);
-    const enable = (el, on) => { if (el) el.disabled = on; };
-    const showEdit = (id, on) => {
-      const form = formOf(id);
-      if (form) form.hidden = !on;
-      const row = rowOf(id);
-      const edit = row && row.querySelector('[data-edit]');
-      if (edit) edit.hidden = on;
-    };
-
-    leaveList.addEventListener('click', async (event) => {
-      const editBtn = event.target.closest('[data-edit]');
-      const discardBtn = event.target.closest('[data-discard]');
-      const cancelBtn = event.target.closest('[data-cancel]');
-
-      if (editBtn) {
-        showEdit(editBtn.dataset.edit, true);
-        return;
-      }
-      if (discardBtn) {
-        showEdit(discardBtn.dataset.discard, false);
-        return;
-      }
-      if (cancelBtn) {
-        const id = cancelBtn.dataset.cancel;
-        if (!window.confirm('Cancel this request? Your admin will see it as withdrawn.')) return;
-        enable(cancelBtn, true);
-        try {
-          const res = await postJSON('/api/leave/' + id + '/withdraw', {});
-          if (res.status === 401) { window.location = '/login?next=/me'; return; }
-          if (!res.ok || !res.data || !res.data.ok) {
-            leaveSay((res.data && res.data.message) || 'That request could not be cancelled.');
-            enable(cancelBtn, false);
-            return;
-          }
-          const row = rowOf(id);
-          if (row) {
-            const badge = row.querySelector('.badge');
-            if (badge) {
-              badge.className = 'badge badge-muted';
-              badge.innerHTML = '<span class="dot"></span>' + res.data.status_label;
-            }
-            const actions = row.querySelector('.leave-actions');
-            if (actions) actions.remove();
-          }
-          const form = formOf(id);
-          if (form) form.remove();
-          leaveSay(res.data.message);
-        } catch (err) {
-          leaveSay('Network error. Nothing was sent.');
-          enable(cancelBtn, false);
-        }
-      }
-    });
-
-    leaveList.addEventListener('submit', async (event) => {
-      const form = event.target.closest('[data-form]');
-      if (!form) return;
-      event.preventDefault();
-      const id = form.dataset.form;
-      const day = form.querySelector('input[name=day]').value;
-      const note = form.querySelector('input[name=note]').value;
-      const save = form.querySelector('button[type=submit]');
-      if (!day) { leaveSay('Pick a day first.'); return; }
-      enable(save, true);
-      try {
-        const res = await postJSON('/api/leave/' + id + '/edit', { day: day, note: note });
-        if (res.status === 401) { window.location = '/login?next=/me'; return; }
-        if (!res.ok || !res.data || !res.data.ok) {
-          leaveSay((res.data && res.data.message) || 'That change could not be saved.');
-          enable(save, false);
-          return;
-        }
-        const row = rowOf(id);
-        if (row) {
-          const name = row.querySelector('.leave-id .n');
-          const meta = row.querySelector('.leave-meta');
-          if (name) name.textContent = res.data.day_label;
-          if (meta) meta.textContent = res.data.meta;
-        }
-        showEdit(id, false);
-        leaveSay(res.data.message);
-        enable(save, false);
-      } catch (err) {
-        leaveSay('Network error. Nothing was saved.');
-        enable(save, false);
-      }
-    });
-  }
-
-  setInterval(refreshToday, 10000);
-  window.addEventListener('focus', refreshToday);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshToday(); });
-
-  startBtn.addEventListener('click', () => scanner.start());
-  stopBtn.addEventListener('click', () => scanner.stop('manual'));
-  scanBtn.addEventListener('click', () => scanner.scan());
-  const againBtn = document.getElementById('scan-again');
-  if (againBtn) againBtn.addEventListener('click', () => { message(''); scanner.start(); });
-
-  setButtons(false);
-  say('Camera off', 'idle');
+  return { init: init, paint: paint, refresh: refresh };
 })();
+
+document.addEventListener('DOMContentLoaded', () => window.FaceGateMe.init());

@@ -41,16 +41,16 @@
                   <td><span class="day-cell">{{ row.name }}{% if row.weekday == weekday_today %}<span class="today-chip">Today</span>{% endif %}</span></td>
                   <td>
                     <span class="range">
-                      <input class="time-input" type="time" value="{{ row.shift_start }}" data-field="shift_start" aria-label="{{ row.name }} shift start">
+                      <input class="time-input num" type="text" inputmode="numeric" placeholder="HH:MM" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" maxlength="5" autocomplete="off" value="{{ row.shift_start }}" data-field="shift_start" aria-label="{{ row.name }} shift start">
                       <span class="dash" aria-hidden="true">&rarr;</span>
-                      <input class="time-input" type="time" value="{{ row.shift_end }}" data-field="shift_end" aria-label="{{ row.name }} shift end">
+                      <input class="time-input num" type="text" inputmode="numeric" placeholder="HH:MM" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" maxlength="5" autocomplete="off" value="{{ row.shift_end }}" data-field="shift_end" aria-label="{{ row.name }} shift end">
                     </span>
                   </td>
                   <td>
                     <span class="range">
-                      <input class="time-input" type="time" value="{{ row.break_start }}" data-field="break_start" aria-label="{{ row.name }} break start">
+                      <input class="time-input num" type="text" inputmode="numeric" placeholder="HH:MM" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" maxlength="5" autocomplete="off" value="{{ row.break_start }}" data-field="break_start" aria-label="{{ row.name }} break start">
                       <span class="dash" aria-hidden="true">&rarr;</span>
-                      <input class="time-input" type="time" value="{{ row.break_end }}" data-field="break_end" aria-label="{{ row.name }} break end">
+                      <input class="time-input num" type="text" inputmode="numeric" placeholder="HH:MM" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" maxlength="5" autocomplete="off" value="{{ row.break_end }}" data-field="break_end" aria-label="{{ row.name }} break end">
                     </span>
                   </td>
                   <td class="len" data-net>{{ row.net }}</td>

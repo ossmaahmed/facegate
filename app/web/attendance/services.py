@@ -401,6 +401,23 @@ SHORT_DAY_MINUTES = 30
 SHORT_BREAK_MINUTES = 2
 # Undo stays open for this long after a punch.
 UNDO_SECONDS = 60
+# The day guiding the person: a nudge this long before the break window opens, this long
+# before the break ends, and this long before the shift ends. All of them only change
+# what the page offers; none of them writes anything.
+BREAK_REMINDER_MINUTES = 5
+SHIFT_END_REMINDER_MINUTES = 10
+# Checking out this long before the shift ends, with no approved request, asks first.
+EARLY_LEAVE_GUARD_MINUTES = 30
+
+
+def break_minutes(payload):
+    """How long the break is meant to last, taken from the break window on the schedule."""
+    if not payload or not payload.get("break_start") or not payload.get("break_end"):
+        return 30
+    start = dt.datetime.combine(dt.date(2000, 1, 1), payload["break_start"])
+    end = dt.datetime.combine(dt.date(2000, 1, 1), payload["break_end"])
+    minutes = int((end - start).total_seconds() // 60)
+    return minutes if minutes > 0 else 30
 
 
 def day_records(employee, day=None, include_voided=False):
@@ -583,6 +600,24 @@ def punch_guard(kind, state, payload, local_now):
                 "footnote": ("Nothing changes until you pick one. This question appears whenever a "
                              "check-out would end a day that has only just started."),
             }
+    if kind == AttendanceRecord.CHECK_OUT and state["check_in"] is not None:
+        shift_end = payload.get("shift_end") if payload else None
+        if shift_end:
+            now = timezone.localtime()
+            ends = _aware(now.date(), shift_end)
+            early = _minutes_between(now, ends)
+            if early > EARLY_LEAVE_GUARD_MINUTES and not approved_leave(
+                    state["check_in"].employee, now.date()):
+                return {
+                    "title": "Leave early?",
+                    "body": (f"You are leaving {_duration(early * 60)} before your shift ends at "
+                             f"{_fmt_time(shift_end)}, and you have not asked to leave early."),
+                    "chip": f"Checking out now records a {_duration(_minutes_between(state['check_in'].recorded_at, timezone.now()) * 60)} day, marked as leaving early.",
+                    "confirm": "Check out anyway",
+                    "cancel": "Stay checked in",
+                    "footnote": ("Nothing changes until you pick one. The owner sees that you left "
+                                 "early either way, with the minutes."),
+                }
     if kind == AttendanceRecord.BREAK_START and state["check_in"] is None:
         return {
             "title": "Start a break without checking in?",
@@ -638,7 +673,11 @@ def punch_receipt(record, now=None):
     else:
         state = punch_state(record.employee, timezone.localtime(record.recorded_at).date())
         facts = _day_facts(state["records"], now, False, record.shift_end)
-        line = f"Checked out. Your day comes to {_duration(facts['net_seconds'])}."
+        early = _early_minutes(record)
+        if early > 0:
+            line = f"Checked out {_duration(early * 60)} before your shift ends."
+        else:
+            line = f"Checked out. Your day comes to {_duration(facts['net_seconds'])}."
     seconds_left = max(0, UNDO_SECONDS - int((now - record.recorded_at).total_seconds()))
     return {
         "record_id": record.id,
@@ -1073,6 +1112,16 @@ def day_summary(day=None):
                             and day < started[emp.id]),
             "waiting": bool(not recs and before_check_in and emp.active),
             "events": [{"kind": r.kind, "time": _fmt(r.recorded_at)} for r in recs],
+            # The owner's log says when a day ended early, and by how much.
+            "left_early": (
+                _duration(_early_minutes(recs[-1]) * 60)
+                if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT
+                and _early_minutes(recs[-1]) > 0 else ""
+            ),
+            "left_early_minutes": (
+                _early_minutes(recs[-1])
+                if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT else 0
+            ),
             **facts,
         })
 
@@ -1390,6 +1439,16 @@ def day_detail(employee, day, today=None):
         "break_window": break_label(payload),
         "measured_against": measured_against(payload),
         "leave": leave_state,
+        # A day that ended before its shift did says so, with the minutes: the owner sees
+        # it on the log and the person sees it on their week.
+        "left_early_minutes": (
+            _early_minutes(recs[-1]) if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT else 0
+        ),
+        "left_early": (
+            _duration(_early_minutes(recs[-1]) * 60)
+            if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT and _early_minutes(recs[-1]) > 0
+            else ""
+        ),
         **facts,
     }
 
@@ -1565,6 +1624,216 @@ def _clock(value):
     return value.strftime("%H:%M") if value else ""
 
 
+def approved_leave(employee, day=None):
+    """The early-leave request the owner said yes to for this day, if there is one."""
+    day = day or timezone.localdate()
+    start, end = day_bounds(day)
+    return FixRequest.objects.filter(
+        employee=employee, kind=FixRequest.EARLY_LEAVE, status=FixRequest.APPROVED,
+        requested_at__gte=start, requested_at__lt=end,
+    ).order_by("-requested_at").first()
+
+
+def pending_leave(employee, day=None):
+    day = day or timezone.localdate()
+    start, end = day_bounds(day)
+    return FixRequest.objects.filter(
+        employee=employee, kind=FixRequest.EARLY_LEAVE, status=FixRequest.PENDING,
+        requested_at__gte=start, requested_at__lt=end,
+    ).order_by("-requested_at").first()
+
+
+def _early_minutes(record):
+    """How long before the shift end a check-out landed. Zero when it was not early."""
+    if record.kind != AttendanceRecord.CHECK_OUT or not record.shift_end:
+        return 0
+    local = timezone.localtime(record.recorded_at)
+    ends = _aware(local.date(), record.shift_end)
+    return max(0, _minutes_between(record.recorded_at, ends))
+
+
+def request_early_leave(employee, leave_at, reason, note=""):
+    """Ask the owner to leave early. Nothing about the day changes here."""
+    if reason not in dict(FixRequest.LEAVE_REASONS):
+        return None, "Pick a reason."
+    clock = None
+    if isinstance(leave_at, str) and leave_at.strip():
+        try:
+            clock = dt.datetime.strptime(leave_at.strip(), "%H:%M").time()
+        except ValueError:
+            return None, "That time is not HH:MM."
+    if clock is None:
+        return None, "Pick the time you need to leave."
+    if pending_leave(employee) is not None:
+        return None, "You already asked to leave early today. The owner has not answered yet."
+    fix = FixRequest.objects.create(
+        employee=employee, kind=FixRequest.EARLY_LEAVE, reason=reason,
+        note=(note or "")[:200], leave_at=clock,
+    )
+    return fix, None
+
+
+def day_guide(employee, day=None):
+    """The whole employee page in one payload: what to show big, what to say, what to offer.
+
+    The page is one card: a big number, one sentence, one button. Everything else here is
+    the small print around it. Nothing in this function writes a record.
+    """
+    day = day or timezone.localdate()
+    now = timezone.localtime()
+    payload = schedule_payload(day)
+    recs = day_records(employee, day)
+    if recs:
+        first = recs[0]
+        snapshot = {
+            "working_day": payload.get("working_day", True),
+            "shift_start": first.shift_start,
+            "shift_end": first.shift_end,
+            "break_start": first.break_start,
+            "break_end": first.break_end,
+            "grace_minutes": first.grace_minutes,
+        }
+    else:
+        snapshot = payload
+    state = punch_state(employee, day)
+    facts = _day_facts(recs, timezone.now(), day == now.date(), snapshot.get("shift_end"))
+    primary = _punch_primary(state, payload, now)
+    leave = approved_leave(employee, day)
+    waiting = pending_leave(employee, day)
+    reminder = None
+    countdown = None
+
+    # The break countdown runs from the tap, never from the clock.
+    if state["on_break"]:
+        length = break_minutes(snapshot)
+        started = timezone.localtime(state["break_start"].recorded_at)
+        ends = started + dt.timedelta(minutes=length)
+        left = int((ends - now).total_seconds())
+        countdown = {
+            "ends_at": ends.strftime("%H:%M"),
+            "seconds_left": max(0, left),
+            "total_seconds": length * 60,
+        }
+        if left <= BREAK_REMINDER_MINUTES * 60:
+            reminder = {
+                "kind": "break_ending",
+                "text": "Your break is over. End it when you are back.",
+                "action": {"kind": AttendanceRecord.BREAK_END, "label": "End break"},
+            }
+    elif state["checked_in"] and not state["break_taken"] and payload.get("break_start"):
+        window_start = _aware(day, payload["break_start"])
+        window_end = _aware(day, payload["break_end"]) if payload.get("break_end") else window_start
+        seconds_to_window = (window_start - now).total_seconds()
+        if 0 < seconds_to_window <= BREAK_REMINDER_MINUTES * 60:
+            reminder = {
+                "kind": "break_soon",
+                "text": f"Your break window opens in {BREAK_REMINDER_MINUTES} minutes",
+                "detail": break_label(payload),
+                "action": {"kind": AttendanceRecord.BREAK_START, "label": "Start break"},
+            }
+        elif window_start <= now <= window_end:
+            reminder = {
+                "kind": "break_open",
+                "text": "Your break window is open",
+                "detail": break_label(payload),
+                "action": {"kind": AttendanceRecord.BREAK_START, "label": "Start break"},
+            }
+
+    if reminder is None and state["checked_in"] and payload.get("shift_end"):
+        ends = _aware(day, payload["shift_end"])
+        seconds_to_end = (ends - now).total_seconds()
+        if 0 < seconds_to_end <= SHIFT_END_REMINDER_MINUTES * 60:
+            reminder = {
+                "kind": "shift_ending",
+                "text": f"Your shift ends in {SHIFT_END_REMINDER_MINUTES} minutes",
+                "detail": _fmt_time(payload["shift_end"]),
+            }
+        elif seconds_to_end <= 0 and not state["done"]:
+            reminder = {
+                "kind": "shift_over",
+                "text": f"Your shift ended at {_fmt_time(payload['shift_end'])}. Check out when you are ready.",
+                "detail": "",
+            }
+
+    # The reminder's action becomes the big button while it is up, so there is only ever
+    # one primary on the page.
+    if reminder and reminder.get("action"):
+        primary = reminder["action"]["kind"]
+
+    if state["done"]:
+        big = {"value": _fmt(state["check_out"].recorded_at), "label": "Checked out"}
+        early = _early_minutes(state["check_out"])
+        line = (f"You checked out {_duration(early * 60)} early" if early > 0
+                else "You checked out on time")
+        say = f"{_duration(facts['net_seconds'])} worked today. Nothing left to record."
+    elif countdown:
+        minutes_left = countdown["seconds_left"] // 60
+        big = {"value": f"{countdown['seconds_left'] // 60:02d}:{countdown['seconds_left'] % 60:02d}",
+               "label": f"left of your {break_minutes(snapshot)}-minute break"}
+        line = f"Your break ends at {countdown['ends_at']}"
+        say = f"You are on break until {countdown['ends_at']}. Take the full break if you need it."
+    elif state["checked_in"]:
+        big = {"value": now.strftime("%H:%M"), "label": f"You are checked in. {_duration(facts['net_seconds'])} so far."}
+        line = f"Break window {break_label(payload) or 'not set'}"
+        say = ""
+    else:
+        big = {"value": now.strftime("%H:%M"),
+               "label": (f"Your shift starts at {_fmt_time(payload['shift_start'])}"
+                         if payload.get("shift_start") else "Not checked in yet")}
+        line = ""
+        say = "You have not checked in yet."
+
+    links = []
+    if recs:
+        links.append({"action": "fix", "label": "Fix a punch"})
+    if state["checked_in"] and not state["done"] and not waiting:
+        links.append({"action": "leave", "label": "Ask to leave early"})
+
+    facts_row = []
+    # The hours that were in force when the day started, not the ones saved since.
+    if snapshot.get("shift_start"):
+        facts_row.append({"k": "Shift", "v": shift_label(snapshot)})
+    if not state["break_taken"] and snapshot.get("break_start"):
+        facts_row.append({"k": "Break window", "v": break_label(snapshot)})
+    if state["check_in"]:
+        facts_row.append({"k": "In", "v": _fmt(state["check_in"].recorded_at)})
+    if state["break_start"] and state["break_end"]:
+        facts_row.append({"k": "Break",
+                          "v": f"{_fmt(state['break_start'].recorded_at)} - {_fmt(state['break_end'].recorded_at)}"})
+    if state["check_out"]:
+        facts_row.append({"k": "Out", "v": _fmt(state["check_out"].recorded_at)})
+
+    banner = None
+    if leave is not None:
+        banner = {"kind": "ok",
+                  "text": f"Leaving at {_fmt_time(leave.leave_at)} was approved"}
+    elif waiting is not None:
+        banner = {"kind": "muted",
+                  "text": f"Waiting for the owner to answer your request to leave at {_fmt_time(waiting.leave_at)}"}
+
+    return {
+        "state": ("done" if state["done"] else "break" if state["on_break"]
+                  else "in" if state["checked_in"] else "idle"),
+        "date_label": date_label(day),
+        "big": big,
+        "line": line,
+        "say": say,
+        "primary": ({"kind": primary, "label": PUNCH_LABELS[primary]} if primary else None),
+        "links": links,
+        "facts": facts_row,
+        "reminder": reminder,
+        "countdown": countdown,
+        "banner": banner,
+        "leave": ({"status": leave.status, "at": _fmt_time(leave.leave_at)} if leave else None),
+        "shift_end_24": _fmt_time(snapshot.get("shift_end")) if snapshot.get("shift_end") else "",
+        "break_minutes": break_minutes(snapshot),
+        "shift": shift_label(payload),
+        "break_window": break_label(payload),
+        "punches": punch_rows(employee, day),
+        "left_early_minutes": (_early_minutes(state["check_out"]) if state["done"] else 0),
+    }
+
+
 def punch_rows(employee, day=None):
     """Every punch of the day, in order, with what it meant and any fix on it."""
     day = day or timezone.localdate()
@@ -1635,7 +1904,9 @@ def punch_rows(employee, day=None):
 
 
 def fix_reason_label(reason):
-    return dict(FixRequest.REASONS).get(reason, reason)
+    labels = dict(FixRequest.REASONS)
+    labels.update(dict(FixRequest.LEAVE_REASONS))
+    return labels.get(reason, reason)
 
 
 def request_fix(employee, punch_id, reason, note=""):
@@ -1655,23 +1926,37 @@ def request_fix(employee, punch_id, reason, note=""):
     return fix, None
 
 
-def fix_request_rows(pending_only=False, answered_only=False):
+def fix_request_rows(pending_only=False, answered_only=False, kind=FixRequest.FIX):
     """The owner's list of asked-for corrections, newest first."""
     qs = FixRequest.objects.select_related("employee", "punch").order_by("-requested_at")
+    if kind:
+        qs = qs.filter(kind=kind)
     if pending_only:
         qs = qs.filter(status=FixRequest.PENDING)
     if answered_only:
         qs = qs.exclude(status=FixRequest.PENDING)
     rows = []
     for fix in qs:
-        local = timezone.localtime(fix.punch.recorded_at)
+        # An early-leave request points at no punch: it asks about a time, not a record.
+        if fix.punch_id:
+            local = timezone.localtime(fix.punch.recorded_at)
+            punch_time = local.strftime("%H:%M")
+            punch_day = date_label(local.date())
+            punch_kind = PUNCH_VERBS[fix.punch.kind]
+        else:
+            local = timezone.localtime(fix.requested_at)
+            punch_time = _fmt_time(fix.leave_at) if fix.leave_at else ""
+            punch_day = date_label(local.date())
+            punch_kind = "Leaving early"
         rows.append({
             "id": fix.id,
+            "kind": fix.kind,
             "employee": fix.employee.name,
             "initials": _initials(fix.employee.name),
-            "punch_time": local.strftime("%H:%M"),
-            "punch_day": date_label(local.date()),
-            "punch_kind": PUNCH_VERBS[fix.punch.kind],
+            "punch_time": punch_time,
+            "punch_day": punch_day,
+            "punch_kind": punch_kind,
+            "leave_at": _fmt_time(fix.leave_at) if fix.leave_at else "",
             "reason": fix.reason,
             "reason_label": fix_reason_label(fix.reason),
             "note": fix.note,
@@ -1705,7 +1990,18 @@ def decide_fix(fix_id, approve, decided_by="owner", fixed_kind="", fixed_time=No
         fix.save(update_fields=["status", "decided_at", "decided_by"])
         return fix, None
 
+    if fix.kind == FixRequest.EARLY_LEAVE:
+        # Nothing is written to the punches: the person still checks out at the kiosk.
+        # The yes is what lets the check-out pass without the 30-minute question.
+        fix.status = FixRequest.APPROVED
+        fix.decided_at = now
+        fix.decided_by = decided_by
+        fix.save(update_fields=["status", "decided_at", "decided_by"])
+        return fix, None
+
     punch = fix.punch
+    if punch is None:
+        return None, "That request is not linked to a punch."
     if punch.voided:
         return None, "That punch was already replaced by an approved fix."
     correction = None

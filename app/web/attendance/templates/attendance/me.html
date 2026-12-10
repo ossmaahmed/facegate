@@ -37,9 +37,6 @@
     <header class="topbar">
       <div>
         <div class="page-title">My attendance</div>
-        <div class="page-sub">
-          {{ summary.short_label }} <span aria-hidden="true">&middot;</span> <span id="today-line">Your shift {{ today.shift }}{% if today.break_window %}, break {{ today.break_window }}{% endif %}</span>
-        </div>
       </div>
       <div class="spacer"></div>
       <form method="post" action="/logout" class="inline">{% csrf_token %}
@@ -47,61 +44,127 @@
       </form>
     </header>
 
-    <div class="content me-grid">
+    <div class="content">
+      <div class="calm" id="calm" data-state="{{ guide.state }}">
 
-      <section class="card" id="today-card">
-        <div class="card-head">
-          <div>
-            <div class="card-title">Today</div>
-            <div class="card-sub">What the door will record next</div>
+        <div class="calm-day" id="calm-day">{{ guide.date_label }}</div>
+
+        <div class="calm-card">
+          <div class="banner-line" id="calm-banner"{% if not guide.banner %} hidden{% endif %}><span class="calm-dot"></span><span id="calm-banner-text">{{ guide.banner.text }}</span></div>
+
+          <div class="reminder" id="calm-reminder"{% if not guide.reminder %} hidden{% endif %}>
+            <span id="calm-reminder-text">{{ guide.reminder.text }}</span>
+            <span class="spacer"></span>
+            <span class="hint num" id="calm-reminder-detail">{{ guide.reminder.detail|default:"" }}</span>
           </div>
-          <div class="spacer"></div>
-          <span class="badge badge-{{ panel.badge_kind }}" id="panel-badge"><span class="dot"></span><span id="panel-badge-text">{{ panel.badge }}</span></span>
+
+          <div class="calm-clock{% if guide.state == 'done' %} small{% endif %}" id="calm-clock">{{ guide.big.value }}</div>
+          <div class="calm-under" id="calm-under">{{ guide.big.label }}</div>
+
+          <div class="count-bar" id="calm-bar"{% if not guide.countdown %} hidden{% endif %}><span id="calm-bar-fill"></span></div>
+
+          <p class="calm-say" id="calm-say">{{ guide.say }}</p>
+
+          <button class="btn calm-primary" id="calm-primary" type="button"{% if not guide.primary %} hidden{% endif %} data-kind="{{ guide.primary.kind|default:'' }}">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
+            <span id="calm-primary-label">{{ guide.primary.label|default:"" }}</span>
+          </button>
+
+          <div class="calm-links">
+            {% if guide.state != 'idle' %}
+            <a href="#" id="calm-fix">Fix a punch</a>
+            {% endif %}
+            {% if guide.links %}
+              {% for link in guide.links %}{% if link.action == 'leave' %}
+            <a href="#" id="calm-leave">Ask to leave early</a>
+              {% endif %}{% endfor %}
+            {% endif %}
+          </div>
+
+          <p class="hint" id="calm-msg" role="status"></p>
+
+          <div class="calm-facts" id="calm-facts">
+            {% for fact in guide.facts %}<span>{{ fact.k }} <b class="num">{{ fact.v }}</b></span>{% endfor %}
+          </div>
+
+          <div class="calm-camera" id="calm-camera" hidden>
+            <div class="capture" id="camera-frame">
+              <video id="video" autoplay playsinline muted></video>
+              <div class="grid"></div>
+              <div class="vignette"></div>
+              <div class="face-guide"><div class="oval"></div></div>
+              <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
+              <div class="camera-pill" id="camera-status" data-state="idle">Camera off</div>
+            </div>
+            <p class="calm-say" id="calm-camera-say">Look at the camera to confirm it is you</p>
+            <button class="btn btn-2" id="calm-camera-stop" type="button">Stop camera</button>
+          </div>
         </div>
-        <div class="card-body">
-          <div class="alert alert-warn" id="today-reminder"{% if not today.reminder %} hidden{% endif %}>{{ today.reminder }}</div>
-          <div class="punch-row">
-            <button class="punch-primary" id="punch-primary" type="button"{% if not panel.primary %} hidden{% endif %} data-kind="{{ panel.primary.kind }}">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h4a2 2 0 012 2v14a2 2 0 01-2 2h-4"/><path d="M10 17l5-5-5-5"/><path d="M15 12H3"/></svg>
-              <span>{{ panel.primary.label }}</span>
-            </button>
-            <div class="punch-secondary" id="punch-secondary">
-              {% for action in panel.secondary %}
-              <button class="punch-secondary-btn" type="button" data-kind="{{ action.kind }}">{{ action.label }}</button>
+
+        <div class="calm-strip">
+          <span><b>This week</b> <span id="calm-week">{{ summary.week_label|default:"" }}</span></span>
+          <span class="spacer"></span>
+          <a href="/me?week={{ today_iso }}" id="calm-week-link">Open the week</a>
+        </div>
+
+        <details class="calm-more" id="calm-week-panel">
+          <summary>Your week</summary>
+          {% include "attendance/_week.html" %}
+        </details>
+
+        <details class="calm-more" id="calm-more">
+          <summary>Days off</summary>
+          <div class="card-body">
+            <form class="leave-form" id="leave-form">
+              <input class="input" type="date" id="leave-day" name="day" min="{{ today_iso }}" required aria-label="Day off">
+              <input class="input" type="text" id="leave-note" name="note" maxlength="200" placeholder="Reason (optional)" aria-label="Reason">
+              <button class="btn" type="submit" id="leave-submit">Request the day</button>
+              <span class="hint" id="leave-msg" role="status"></span>
+            </form>
+            <div class="leave-list" id="leave-list">
+              {% for req in leave_requests %}
+              <div class="leave-item" data-leave="{{ req.id }}">
+                <div class="leave-id">
+                  <div class="n">{{ req.day_label }}</div>
+                  <div class="leave-meta">{% if req.note %}{{ req.note }} <span aria-hidden="true">&middot;</span> {% endif %}asked {{ req.asked }}</div>
+                </div>
+                <div class="spacer"></div>
+                <span class="badge {% if req.status == 'approved' %}badge-ok{% elif req.status == 'rejected' or req.status == 'withdrawn' %}badge-muted{% else %}badge-info{% endif %}"><span class="dot"></span>{{ req.status_label }}</span>
+                {% if req.status == 'pending' %}
+                <div class="leave-actions">
+                  <button class="btn btn-2 btn-sm" type="button" data-edit="{{ req.id }}">Edit</button>
+                  <button class="btn btn-2 btn-sm" type="button" data-cancel="{{ req.id }}">Cancel</button>
+                </div>
+                {% endif %}
+              </div>
+              {% if req.status == 'pending' %}
+              <form class="leave-form leave-edit" id="leave-edit-{{ req.id }}" data-form="{{ req.id }}" hidden>
+                <input class="input" type="date" name="day" value="{{ req.day }}" min="{{ today_iso }}" required aria-label="New day">
+                <input class="input" type="text" name="note" value="{{ req.note }}" maxlength="200" placeholder="Reason (optional)" aria-label="Reason">
+                <button class="btn btn-sm" type="submit">Save</button>
+                <button class="btn btn-2 btn-sm" type="button" data-discard="{{ req.id }}">Keep it</button>
+              </form>
+              {% endif %}
+              {% empty %}
+              <div class="feed-empty">You have not asked for a day off.</div>
               {% endfor %}
             </div>
           </div>
-          <div class="panel-state-line" id="panel-state-line">{{ panel.state_line }}</div>
-          <div class="rows">
-            <div class="row-between"><span class="k">Break taken</span><span class="v num" id="today-break-taken">{{ today.detail.break_text|default:"—" }}</span></div>
-            <div class="row-between"><span class="k">Break window</span><span class="v num" id="today-break">{{ today.break_window|default:"None set" }}</span></div>
-            <div class="row-between"><span class="k">Check-out</span><span class="v num" id="today-check-out">{{ today.detail.check_out|default:"Not yet" }}</span></div>
-            <div class="row-between"><span class="k">Net hours so far</span><span class="v num" id="today-net">{{ today.detail.net|default:"0h 00m" }}</span></div>
-          </div>
-          <p class="tp-hint" id="today-next">{{ panel.note }}</p>
-          <p class="hint" id="punch-msg" role="status"></p>
-        </div>
-      </section>
+        </details>
 
-      <section class="card" id="punches-card">
-        <div class="card-head">
-          <div>
-            <div class="card-title">Today's punches</div>
-            <div class="card-sub">Every record, in the order it happened</div>
-          </div>
-        </div>
-        <div class="card-body">
+        <details class="calm-more" id="calm-punches">
+          <summary>Today's punches</summary>
           <div class="punch-list" id="punch-list">
             {% for punch in punches %}
             <div class="punch-item{% if punch.voided %} is-void{% endif %}" data-punch="{{ punch.id }}">
               <div class="punch-time num">{{ punch.time }}</div>
               <div class="punch-what">
                 <div class="punch-label">{{ punch.label }}{% if punch.voided %} <span class="punch-void">replaced</span>{% endif %}</div>
-                <div class="punch-meta">{% if punch.fix_status == 'pending' %}Waiting for the owner to answer{% else %}{{ punch.meta }}{% endif %}</div>
+                <div class="punch-meta">{% if punch.fix_status == 'pending' %}Asked. The owner has not answered yet.{% else %}{{ punch.meta }}{% endif %}</div>
               </div>
               <div class="spacer"></div>
               {% if punch.fix_status == 'pending' %}
-              <span class="badge badge-warn"><span class="dot"></span>Waiting</span>
+              <span class="badge badge-warn"><span class="dot"></span>Asked</span>
               {% elif not punch.voided %}
               <button class="punch-fix" type="button" data-fix="{{ punch.id }}" data-when="{{ punch.time }}" data-kind="{{ punch.kind }}">Fix</button>
               {% endif %}
@@ -109,101 +172,20 @@
             {% empty %}
             <div class="feed-empty">Nothing recorded yet today.</div>
             {% endfor %}
-            <div class="punch-item is-empty">
-              <div class="punch-time num">--:--</div>
-              <div class="punch-what">
-                <div class="punch-label">Not recorded yet</div>
-                <div class="punch-meta">{% if panel.primary %}{{ panel.primary.label }} when you are ready.{% else %}Nothing more to record today.{% endif %}</div>
-              </div>
-            </div>
           </div>
-        </div>
-      </section>
+        </details>
 
-      <section class="card" id="camera-card">
-        <div class="card-head">
-          <div>
-            <div class="card-title">Punch from this device</div>
-            <div class="card-sub">Same rules as the entrance kiosk. The buttons above work without it.</div>
-          </div>
-          <div class="spacer"></div>
-          <span class="cam-chip-light" id="cam-chip" hidden><span class="dot"></span>Camera on <span aria-hidden="true">&middot;</span> stops after 2 min idle</span>
-        </div>
-        <div class="card-body me-camera-body">
-          <div class="capture" id="camera-frame">
-            <video id="video" autoplay playsinline muted></video>
-            <div class="grid"></div>
-            <div class="vignette"></div>
-            <div class="face-guide"><div class="oval"></div></div>
-            <span class="corner tl"></span><span class="corner tr"></span><span class="corner bl"></span><span class="corner br"></span>
-            <div class="camera-pill" id="camera-status" data-state="idle">Camera off</div>
-          </div>
-          <div class="capture-actions">
-            <button class="btn" id="start-camera" type="button"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/></svg>Start camera</button>
-            <button class="btn btn-2" id="stop-camera" type="button" hidden><svg viewBox="0 0 24 24"><rect x="3" y="6" width="12" height="11" rx="2"/><path d="M15 10.5l6-3.2v9.4l-6-3.2"/><path d="M3.5 20.5l17-17"/></svg>Stop camera</button>
-            <button class="btn btn-2" id="scan-now" type="button" hidden><svg viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 012-2h2M20 8V6a2 2 0 00-2-2h-2M4 16v2a2 2 0 002 2h2M20 16v2a2 2 0 01-2 2h-2"/><circle cx="12" cy="12" r="3.2"/></svg>Scan now</button>
-            <button class="btn" id="scan-again" type="button" hidden>Scan again</button>
-          </div>
-        </div>
-      </section>
-
-      <section class="card" id="leave-card">
-        <div class="card-head">
-          <div>
-            <div class="card-title">Leave requests</div>
-            <div class="card-sub">Ask for a day off. An approved day is never counted absent.</div>
-          </div>
-        </div>
-        <div class="card-body">
-          <form class="leave-form" id="leave-form">
-            <input class="input" type="date" id="leave-day" name="day" min="{{ today_iso }}" required aria-label="Day off">
-            <input class="input" type="text" id="leave-note" name="note" maxlength="200" placeholder="Reason (optional)" aria-label="Reason">
-            <button class="btn" type="submit" id="leave-submit">Request the day</button>
-            <span class="hint" id="leave-msg" role="status"></span>
-          </form>
-          <div class="leave-list" id="leave-list">
-            {% for req in leave_requests %}
-            <div class="leave-item" data-leave="{{ req.id }}">
-              <div class="leave-id">
-                <div class="n">{{ req.day_label }}</div>
-                <div class="leave-meta">{% if req.note %}{{ req.note }} <span aria-hidden="true">&middot;</span> {% endif %}asked {{ req.asked }}</div>
-              </div>
-              <div class="spacer"></div>
-              <span class="badge {% if req.status == 'approved' %}badge-ok{% elif req.status == 'rejected' or req.status == 'withdrawn' %}badge-muted{% else %}badge-info{% endif %}"><span class="dot"></span>{{ req.status_label }}</span>
-              {% if req.status == 'pending' %}
-              <div class="leave-actions">
-                <button class="btn btn-2 btn-sm" type="button" data-edit="{{ req.id }}">Edit</button>
-                <button class="btn btn-2 btn-sm" type="button" data-cancel="{{ req.id }}">Cancel</button>
-              </div>
-              {% endif %}
-            </div>
-            {% if req.status == 'pending' %}
-            <form class="leave-form leave-edit" id="leave-edit-{{ req.id }}" data-form="{{ req.id }}" hidden>
-              <input class="input" type="date" name="day" value="{{ req.day }}" min="{{ today_iso }}" required aria-label="New day">
-              <input class="input" type="text" name="note" value="{{ req.note }}" maxlength="200" placeholder="Reason (optional)" aria-label="Reason">
-              <button class="btn btn-sm" type="submit">Save</button>
-              <button class="btn btn-2 btn-sm" type="button" data-discard="{{ req.id }}">Keep it</button>
-            </form>
-            {% endif %}
-            {% empty %}
-            <div class="feed-empty">You have not asked for a day off.</div>
-            {% endfor %}
-          </div>
-        </div>
-      </section>
-
-      <section class="card full">
-        {% include "attendance/_week.html" %}
-      </section>
-
+      </div>
     </div>
   </div>
 </div>
 
+{{ guide|json_script:"calm-data" }}
+
 <div class="sheet-overlay" id="guard" hidden>
   <div class="guard-card" role="dialog" aria-modal="true" aria-labelledby="guard-title">
     <div class="guard-head">
-      <span class="avatar avatar-xl" id="guard-initials"></span>
+      <span class="avatar avatar-xl" id="guard-initials">{{ initials }}</span>
       <div>
         <h2 id="guard-title"></h2>
         <p class="guard-sub" id="guard-sub"></p>
@@ -222,20 +204,20 @@
 <div class="sheet-overlay" id="receipt" hidden>
   <div class="receipt-card" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
     <div class="receipt-head">
-      <span class="avatar avatar-xl" id="receipt-initials"></span>
+      <span class="avatar avatar-xl" id="receipt-initials">{{ initials }}</span>
       <div>
         <h2 id="receipt-title"></h2>
         <p class="receipt-sub" id="receipt-sub"></p>
       </div>
     </div>
-    <div class="receipt-time" id="receipt-time"></div>
+    <div class="receipt-time num" id="receipt-time"></div>
     <p class="receipt-line" id="receipt-line"></p>
     <div class="receipt-actions">
       <button class="btn btn-2 btn-lg" id="receipt-undo" type="button">Undo</button>
       <button class="btn btn-lg" id="receipt-done" type="button">Done</button>
     </div>
     <p class="receipt-count" id="receipt-count"></p>
-    <p class="receipt-foot">If you walk away before undoing it, press Fix on the punch in Today's punches.</p>
+    <p class="receipt-foot">If you walk away before undoing it, press Fix a punch.</p>
   </div>
 </div>
 
@@ -265,5 +247,38 @@
     </form>
   </div>
 </div>
+
+<div class="sheet-overlay" id="leave-sheet" hidden>
+  <div class="fix-card" role="dialog" aria-modal="true" aria-labelledby="leave-title">
+    <h2 id="leave-title">Ask to leave early</h2>
+    <p class="fix-sub" id="leave-sub">{{ guide.date_label }}</p>
+    <form id="leave-early-form">
+      <label class="field">
+        <span>I need to leave at</span>
+        <span class="time-24">
+          <input class="input num" type="text" inputmode="numeric" id="leave-at" name="leave_at"
+                 placeholder="HH:MM" pattern="([01][0-9]|2[0-3]):[0-5][0-9]" maxlength="5"
+                 value="{{ guide.shift_end_24|default:'' }}" autocomplete="off" required>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        </span>
+      </label>
+      <label class="field">
+        <span>Reason</span>
+        <select class="input" id="leave-reason" name="reason">
+          {% for value, label in leave_reasons %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="field fix-note">
+        <span>Note for the owner (optional)</span>
+        <input class="input" type="text" id="leave-early-note" maxlength="200" placeholder="Doctor appointment.">
+      </label>
+      <p class="hint" id="leave-early-msg" role="status"></p>
+      <div class="fix-actions">
+        <button class="btn btn-2" id="leave-cancel" type="button">Cancel</button>
+        <button class="btn" id="leave-send" type="submit">Send to owner</button>
+      </div>
+    </form>
+  </div>
+</div>
 {% endblock %}
-{% block scripts %}<script src="{% static 'js/scanner.js' %}"></script><script src="{% static 'js/punch.js' %}"></script><script src="{% static 'js/me.js' %}"></script>{% endblock %}
+{% block scripts %}<script src="{% static 'js/scanner.js' %}"></script><script src="{% static 'js/me.js' %}"></script>{% endblock %}

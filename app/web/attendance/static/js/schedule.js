@@ -1,5 +1,24 @@
 /* Schedule screen: seven weekday rows, one save, and a visible unsaved state. */
 (function () {
+  // A time is typed as HH:MM by hand. The native time control follows the browser locale
+  // and printed 03:30 PM, so every time field in the app is plain 24-hour text.
+  function normalizeTimeField(el) {
+    if (!el) return;
+    const m = String(el.value || '').trim().match(/^(\d{1,2}):?(\d{2})?$/);
+    if (!m) return;
+    const h = Math.min(23, parseInt(m[1], 10));
+    const mm = Math.min(59, parseInt(m[2] || '0', 10));
+    el.value = String(h).padStart(2, '0') + ':' + String(mm).padStart(2, '0');
+  }
+
+  document.addEventListener('blur', (event) => {
+    const el = event.target;
+    if (!el || !el.matches) return;
+    if (el.matches('[data-field="shift_start"], [data-field="shift_end"], [data-field="break_start"], [data-field="break_end"], [data-fix-time], #leave-at')) {
+      normalizeTimeField(el);
+    }
+  }, true);
+
   const { postJSON } = window.FaceGate;
 
   const table = document.getElementById('schedule-table');
