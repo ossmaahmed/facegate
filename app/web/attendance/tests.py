@@ -175,7 +175,7 @@ class LoginTests(TestCase):
         login_owner(self.client)
         page = self.client.get("/login")
         self.assertEqual(page.status_code, 200)
-        self.assertContains(page, "Sign in to see your month")
+        self.assertContains(page, "Sign in to see your attendance")
         # The dashboard is still open in the same session.
         self.assertEqual(self.client.get("/admin").status_code, 200)
 
