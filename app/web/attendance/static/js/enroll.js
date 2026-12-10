@@ -10,6 +10,10 @@
   const video = document.getElementById('video');
   const nameInput = document.getElementById('name');
   const fileInput = document.getElementById('file');
+  const pickBtn = document.getElementById('pick');
+  const pickName = document.getElementById('pick-name');
+  const pickLabel = document.getElementById('pick-label');
+  const removeBtn = document.getElementById('pick-remove');
   const saveBtn = document.getElementById('save');
   const useCameraBtn = document.getElementById('use-camera');
   const cameraFrame = document.getElementById('camera-frame');
@@ -49,6 +53,8 @@
     previewWrap.hidden = true;
     saveBtn.disabled = true;
     fileInput.value = '';
+    if (pickName) { pickName.textContent = 'No photo chosen yet.'; pickName.hidden = false; }
+    if (pickLabel) pickLabel.textContent = 'Choose a photo';
   }
 
   function showCreated(data) {
@@ -126,6 +132,15 @@
     submit(picked, 'upload');
   });
 
+  // One target for the picker: the button. The input itself is hidden, so a stray click
+  // on the field around it cannot open the dialog.
+  pickBtn.addEventListener('click', () => fileInput.click());
+
+  removeBtn.addEventListener('click', () => {
+    clearPhoto();
+    setStatus('');
+  });
+
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files && fileInput.files[0];
     if (!file) return;
@@ -137,14 +152,19 @@
     try {
       const scaled = await fileToScaledB64(file);
       if (!cameraFrame.hidden) closeCamera();
+      // Choosing again replaces the selection; nothing keeps two photos for one person.
       picked = scaled;
       showPreview(scaled, file.name || 'Chosen photo');
       saveBtn.disabled = false;
       setStatus('');
+      // The chosen file is named in the preview block; the picker row keeps the button only.
+      if (pickName) { pickName.textContent = ''; pickName.hidden = true; }
+      if (pickLabel) pickLabel.textContent = 'Choose a different photo';
     } catch (err) {
       setStatus(err.message || 'Could not read that image.', 'error');
-      fileInput.value = '';
     }
+    // Emptied so picking the same file again still counts as a change.
+    fileInput.value = '';
   });
 
   function stopCamera() {

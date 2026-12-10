@@ -111,8 +111,16 @@ window.FaceGate = (function () {
     });
   }
 
+  /* Every stream on the page, stopped. Registered once here so that no page can forget:
+     a stream nobody stopped is a camera light that stays on. */
+  function stopAllStreams() {
+    document.querySelectorAll('video, audio').forEach((el) => stopStream(el));
+  }
+  window.addEventListener('pagehide', stopAllStreams);
+  window.addEventListener('beforeunload', stopAllStreams);
+
   function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
 
   return { getCookie, postJSON, getJSON, esc, initials, hue, startCamera, stopStream,
-           captureFrame, fileToScaledB64, sleep };
+           stopAllStreams, captureFrame, fileToScaledB64, sleep };
 })();

@@ -15,15 +15,23 @@
     <input id="name" type="text" maxlength="120" autocomplete="off" placeholder="e.g. Sara Hassan">
   </label>
 
-  <label class="field">
+  <div class="field">
     <span>Photo</span>
-    <input id="file" type="file" accept="image/*">
+    <input id="file" type="file" accept="image/*" hidden>
+    <div class="photo-pick">
+      <button class="btn btn-2" id="pick" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M4 17l5-5 4 4 3-2 4 4"/></svg>
+        <span id="pick-label">Choose a photo</span>
+      </button>
+      <span class="help" id="pick-name">No photo chosen yet.</span>
+    </div>
     <span class="help">One person, facing the lens, in good light. A photo from a phone is fine: it does not have to be taken here.</span>
-  </label>
+  </div>
 
   <div class="preview" id="preview-wrap" hidden>
     <img id="preview" class="picked" alt="The photo that will be saved">
     <span id="preview-name">Chosen photo</span>
+    <button class="btn btn-2 btn-sm" id="pick-remove" type="button">Remove</button>
   </div>
 
   <div class="actions">

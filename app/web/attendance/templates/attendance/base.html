@@ -10,7 +10,7 @@
 <body class="{% block body_class %}{% endblock %}">
 {% block shell %}
   <header class="top">
-    <a class="brand" href="/kiosk"><span class="mark">F</span><span>FaceGate</span></a>
+    <a class="brand" href="{{ home_url|default:'/admin' }}"><span class="mark">F</span><span>FaceGate</span></a>
     <nav class="nav">{% block nav %}{% endblock %}</nav>
   </header>
   <main class="page">{% block content %}{% endblock %}</main>

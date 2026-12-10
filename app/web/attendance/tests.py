@@ -2438,6 +2438,30 @@ class WeekPageTests(TestCase):
         self.assertContains(week_page, "/admin?date=2026-12-07")
 
 
+class LogoLinkTests(TestCase):
+    """The FaceGate logo goes home. It never lands on a page that starts a camera."""
+
+    def test_the_owner_sidebar_logo_goes_to_the_dashboard(self):
+        login_owner(self.client)
+        for path in ("/admin", "/schedule", "/admin/archive"):
+            page = self.client.get(path).content.decode()
+            self.assertIn('<a class="brand" href="/admin">', page, path)
+            self.assertNotIn('class="brand" href="/kiosk"', page, path)
+
+    def test_the_employee_sidebar_logo_goes_to_the_employee_page(self):
+        employee, password = make_employee("Sara Hassan")
+        self.client.post("/login", {"username": employee.username, "password": password})
+        page = self.client.get("/me").content.decode()
+        self.assertIn('<a class="brand" href="/me">', page)
+        self.assertNotIn('class="brand" href="/kiosk"', page)
+
+    def test_the_add_employee_header_logo_does_not_open_the_kiosk(self):
+        login_owner(self.client)
+        page = self.client.get("/enroll").content.decode()
+        self.assertIn('<a class="brand" href="/admin">', page)
+        self.assertNotIn('href="/kiosk"><span class="mark">', page)
+
+
 class AddEmployeePhotoTests(TestCase):
     """The add-employee screen takes a photo from a file, not from the owner's camera."""
 
@@ -2447,14 +2471,26 @@ class AddEmployeePhotoTests(TestCase):
     def test_the_page_offers_a_photo_file_and_no_camera_on_load(self):
         page = self.client.get("/enroll")
         self.assertEqual(page.status_code, 200)
-        self.assertContains(page, 'id="file"')
-        self.assertContains(page, 'type="file"')
+        # One button opens the picker; the input itself is hidden, so a stray click on
+        # the field around it cannot open the dialog.
+        self.assertContains(page, 'id="pick"')
+        self.assertContains(page, 'id="file" type="file" accept="image/*" hidden')
         self.assertContains(page, 'id="save"')
         # The camera is there only when he asks for it, so opening the page never turns
         # his own camera on.
         self.assertContains(page, 'id="camera-frame" hidden')
         self.assertContains(page, 'id="camera-actions" hidden')
         self.assertContains(page, "Use this computer's camera instead")
+
+    def test_a_chosen_photo_can_be_removed_or_replaced_before_saving(self):
+        page = self.client.get("/enroll").content.decode()
+        # The chosen photo sits in its own block with one way to take it away again.
+        self.assertIn('id="preview-wrap" hidden', page)
+        self.assertIn('id="pick-remove"', page)
+        # And the picker is the same single button after a choice, so choosing again
+        # replaces what was chosen.
+        self.assertIn('id="pick-label"', page)
+        self.assertNotIn('<input id="file" type="file" accept="image/*">', page)
 
     @mock.patch("attendance.views.face_client.enroll")
     def test_an_uploaded_photo_is_stored_the_way_the_avatar_panel_stores_one(self, enroll):
