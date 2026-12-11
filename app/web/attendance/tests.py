@@ -2897,6 +2897,28 @@ class CalmPageTests(TestCase):
         self.assertEqual(countdown["seconds_left"], 58 * 60)
         self.assertEqual(countdown["ends_at"], "14:10")
 
+    def test_the_last_five_minutes_say_the_break_is_ending(self):
+        # Five minutes left is not "over": the sentence, the countdown and the button agree.
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        freeze_clock(self, at(self.today, 14, 7))
+        guide = services.day_guide(self.employee)
+        self.assertEqual(guide["reminder"]["text"], "Your break ends in 3 minutes.")
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_END)
+        self.assertEqual(guide["say"],
+                         "You are on break until 14:10. Take the full break if you need it.")
+        self.assertEqual(guide["countdown"]["seconds_left"], 180)
+
+    def test_after_the_break_ends_the_card_says_so_and_still_offers_end_break(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        freeze_clock(self, at(self.today, 14, 15))
+        guide = services.day_guide(self.employee)
+        self.assertEqual(guide["reminder"]["text"], "Your break is over. End it when you are back.")
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_END)
+        self.assertEqual(guide["say"], "Your break ended at 14:10.")
+        self.assertEqual(guide["countdown"]["seconds_left"], 0)
+
     def test_a_used_break_closes_the_window_on_the_card(self):
         # One break a day: the window stays on the card, so the card has to say that the
         # break is spent and why the big button is Check out inside that window.

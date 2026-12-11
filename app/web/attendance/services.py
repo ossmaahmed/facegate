@@ -1729,10 +1729,21 @@ def day_guide(employee, day=None):
             "seconds_left": max(0, left),
             "total_seconds": length * 60,
         }
-        if left <= BREAK_REMINDER_MINUTES * 60:
+        # The sentence and the countdown have to agree at every moment: with minutes still
+        # on the clock the break is ending, not ended, so only a spent break is "over".
+        if left <= 0:
+            reminder = {
+                "kind": "break_over",
+                "text": "Your break is over. End it when you are back.",
+                "action": {"kind": AttendanceRecord.BREAK_END, "label": "End break"},
+            }
+        elif left <= BREAK_REMINDER_MINUTES * 60:
+            # Rounded down on purpose: the card never tells him more time than he has left.
+            minutes_left = max(1, left // 60)
             reminder = {
                 "kind": "break_ending",
-                "text": "Your break is over. End it when you are back.",
+                "text": (f"Your break ends in {minutes_left} "
+                         f"{'minute' if minutes_left == 1 else 'minutes'}."),
                 "action": {"kind": AttendanceRecord.BREAK_END, "label": "End break"},
             }
     elif state["checked_in"] and not state["break_taken"] and hours.get("break_start"):
@@ -1786,7 +1797,12 @@ def day_guide(employee, day=None):
         big = {"value": f"{countdown['seconds_left'] // 60:02d}:{countdown['seconds_left'] % 60:02d}",
                "label": f"left of your {break_minutes(hours)}-minute break"}
         line = f"Your break ends at {countdown['ends_at']}"
-        say = f"You are on break until {countdown['ends_at']}. Take the full break if you need it."
+        if countdown["seconds_left"] > 0:
+            say = (f"You are on break until {countdown['ends_at']}. "
+                   "Take the full break if you need it.")
+        else:
+            # The break has run past its own length: the sentence moves to the past with it.
+            say = f"Your break ended at {countdown['ends_at']}."
     elif state["checked_in"]:
         big = {"value": now.strftime("%H:%M"), "label": f"You are checked in. {_duration(facts['net_seconds'])} so far."}
         line = f"Break window {break_label(hours) or 'not set'}"
