@@ -399,6 +399,9 @@ PUNCH_VERBS = {
 SHORT_DAY_MINUTES = 30
 # A break shorter than this is almost always a mistap, so ending it is asked about.
 SHORT_BREAK_MINUTES = 2
+# A break shorter than this does not count: it is not the day's break, and the time counts
+# as work. The card says so in one sentence instead of quietly dropping it.
+MIN_BREAK_MINUTES = 5
 # Undo stays open for this long after a punch.
 UNDO_SECONDS = 60
 # The day guiding the person: a nudge this long before the break window opens, this long
@@ -442,6 +445,12 @@ def punch_state(employee, day=None):
     check_in = by_kind.get(AttendanceRecord.CHECK_IN)
     check_out = by_kind.get(AttendanceRecord.CHECK_OUT)
     break_start, break_end = _break_range(recs)
+    # A break under the minimum is not the day's break: it does not use it up, and its
+    # time counts as work. An open break counts while it runs.
+    break_minutes = (None if break_start is None or break_end is None else
+                     _minutes_between(break_start.recorded_at, break_end.recorded_at))
+    break_counts = bool(break_start is not None
+                        and (break_minutes is None or break_minutes >= MIN_BREAK_MINUTES))
     return {
         "records": recs,
         "count": len(recs),
@@ -452,7 +461,9 @@ def punch_state(employee, day=None):
         "check_out": check_out,
         "on_break": bool(last is not None and last.kind == AttendanceRecord.BREAK_START),
         "checked_in": bool(check_in is not None and check_out is None),
-        "break_taken": AttendanceRecord.BREAK_START in by_kind,
+        "break_minutes": break_minutes,
+        "break_counts": break_counts,
+        "break_taken": break_counts,
         "done": check_out is not None,
         "last": last,
     }
@@ -834,11 +845,18 @@ def _worked(recs, now, live):
     """Time on the premises: check-in to break start, break end to check-out.
 
     A day with no break scan keeps the whole span, so a skipped break is never
-    deducted from the hours.
+    deducted from the hours. Neither is a break under the minimum: it is not a break.
     """
     total = 0.0
     started = None
+    break_start, break_end = _break_range(recs)
+    ignored = set()
+    if (break_start is not None and break_end is not None
+            and _minutes_between(break_start.recorded_at, break_end.recorded_at) < MIN_BREAK_MINUTES):
+        ignored = {id(break_start), id(break_end)}
     for record in recs:
+        if id(record) in ignored:
+            continue
         if record.kind in AttendanceRecord.INSIDE_KINDS:
             if started is None:
                 started = record.recorded_at
@@ -1829,7 +1847,14 @@ def day_guide(employee, day=None):
         # says so in the same words the server would refuse him with. The window chip stays
         # on screen, so without this line the page advertises a break he cannot take.
         say = ""
-        if state["break_taken"] and state["break_end"] is None:
+        if (state["break_start"] is not None and not state["break_counts"]
+                and state["break_minutes"] is not None):
+            # Too short to be the day's break: it does not use it up and the time counts
+            # as work, so the card says what happened instead of dropping it.
+            say = (f"Your break at {_fmt(state['break_start'].recorded_at)} lasted "
+                   f"{state['break_minutes']} minutes, under the {MIN_BREAK_MINUTES}-minute "
+                   "minimum, so it does not count.")
+        elif state["break_taken"] and state["break_end"] is None:
             # Started and never ended: the hours count in full because there is no length
             # to take off, so the card has to say why instead of staying silent.
             say = (f"Your break started at {_fmt(state['break_start'].recorded_at)} and was "
@@ -1864,7 +1889,7 @@ def day_guide(employee, day=None):
         facts_row.append({"k": "Break window", "v": break_label(hours)})
     if state["check_in"]:
         facts_row.append({"k": "In", "v": _fmt(state["check_in"].recorded_at)})
-    if state["break_start"]:
+    if state["break_start"] and state["break_counts"]:
         # A break that was started and never ended still happened. The end reads "not
         # ended" rather than a time: there is no end on the record, and a time would read
         # as a break that is still running.

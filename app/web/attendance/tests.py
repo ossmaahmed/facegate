@@ -2950,6 +2950,47 @@ class CalmPageTests(TestCase):
         self.assertEqual(facts.get("Break"), "13:10 - not ended")
         self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_END)
 
+    def _break_of(self, minutes):
+        """Check in at 9, take a break at 13:10 of that length, and come back."""
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        back = at(self.today, 13, 10) + dt.timedelta(minutes=minutes)
+        AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.CHECK_IN,
+            recorded_at=back, score=0.8,
+        )
+
+    def test_a_break_under_the_minimum_does_not_count_and_does_not_use_up_the_day(self):
+        self._break_of(4)
+        freeze_clock(self, at(self.today, 13, 30))
+        state = services.punch_state(self.employee)
+        self.assertFalse(state["break_taken"])
+        guide = services.day_guide(self.employee)
+        self.assertEqual(
+            guide["say"],
+            "Your break at 13:10 lasted 4 minutes, under the 5-minute minimum, so it does not count.",
+        )
+        facts = {row["k"]: row["v"] for row in guide["facts"]}
+        self.assertNotIn("Break", facts)
+        # The window still offers the break, and the four minutes count as work.
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_START)
+        recs = services.day_records(self.employee)
+        day_facts = services._day_facts(recs, at(self.today, 13, 30), live=True)
+        self.assertEqual(day_facts["net_seconds"], int(4.5 * 3600))
+
+    def test_a_break_of_the_minimum_counts_and_is_taken_off_the_hours(self):
+        self._break_of(5)
+        freeze_clock(self, at(self.today, 13, 30))
+        state = services.punch_state(self.employee)
+        self.assertTrue(state["break_taken"])
+        guide = services.day_guide(self.employee)
+        self.assertNotIn("minimum", guide["say"])
+        facts = {row["k"]: row["v"] for row in guide["facts"]}
+        self.assertEqual(facts.get("Break"), "13:10 - 13:15")
+        recs = services.day_records(self.employee)
+        day_facts = services._day_facts(recs, at(self.today, 13, 30), live=True)
+        self.assertEqual(day_facts["net_seconds"], int(4.5 * 3600) - 300)
+
     def test_a_used_break_closes_the_window_on_the_card(self):
         # One break a day: the window stays on the card, so the card has to say that the
         # break is spent and why the big button is Check out inside that window.
