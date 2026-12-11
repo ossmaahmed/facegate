@@ -2917,6 +2917,7 @@ class CalmPageTests(TestCase):
         self.assertEqual(guide["reminder"]["text"], "Your break is over. End it when you are back.")
         self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_END)
         self.assertEqual(guide["say"], "Your break ended at 14:10.")
+        self.assertEqual(guide["big"]["label"], "your 60-minute break is finished")
         self.assertEqual(guide["countdown"]["seconds_left"], 0)
 
     def test_a_used_break_closes_the_window_on_the_card(self):

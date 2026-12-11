@@ -1794,8 +1794,12 @@ def day_guide(employee, day=None):
         say = f"{_duration(facts['net_seconds'])} worked today. Nothing left to record."
     elif countdown:
         minutes_left = countdown["seconds_left"] // 60
+        # With nothing left on the clock the caption must not still be counting down.
+        caption = (f"left of your {break_minutes(hours)}-minute break"
+                   if countdown["seconds_left"] > 0
+                   else f"your {break_minutes(hours)}-minute break is finished")
         big = {"value": f"{countdown['seconds_left'] // 60:02d}:{countdown['seconds_left'] % 60:02d}",
-               "label": f"left of your {break_minutes(hours)}-minute break"}
+               "label": caption}
         line = f"Your break ends at {countdown['ends_at']}"
         if countdown["seconds_left"] > 0:
             say = (f"You are on break until {countdown['ends_at']}. "
