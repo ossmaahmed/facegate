@@ -441,12 +441,14 @@ def punch_state(employee, day=None):
     last = recs[-1] if recs else None
     check_in = by_kind.get(AttendanceRecord.CHECK_IN)
     check_out = by_kind.get(AttendanceRecord.CHECK_OUT)
+    break_start, break_end = _break_range(recs)
     return {
         "records": recs,
         "count": len(recs),
         "check_in": check_in,
-        "break_start": by_kind.get(AttendanceRecord.BREAK_START),
-        "break_end": by_kind.get(AttendanceRecord.BREAK_END),
+        # The break is read as a range, not as two loose rows: a later punch closes it.
+        "break_start": break_start,
+        "break_end": break_end,
         "check_out": check_out,
         "on_break": bool(last is not None and last.kind == AttendanceRecord.BREAK_START),
         "checked_in": bool(check_in is not None and check_out is None),
@@ -891,15 +893,28 @@ def _overtime(recs, now, live, shift_end=None):
 
 
 def _break_range(recs):
-    """(break_start, break_end) records, plus whether the break is still open."""
+    """(break_start, break_end) records for the day's one break.
+
+    A break is never left open across a later punch: the next punch after the break start
+    closes it at its own time, so a day reads as the break it actually was. Only a day
+    whose last punch is the break start has no end, and that is the one case the card has
+    to say out loud.
+    """
     started = None
     ended = None
+    following = None
     for record in recs:
-        if record.kind == AttendanceRecord.BREAK_START and started is None:
-            started = record
-        elif record.kind == AttendanceRecord.BREAK_END and started is not None and ended is None:
+        if started is None:
+            if record.kind == AttendanceRecord.BREAK_START:
+                started = record
+            continue
+        if ended is not None:
+            continue
+        if record.kind == AttendanceRecord.BREAK_END:
             ended = record
-    return started, ended
+        elif following is None:
+            following = record
+    return started, (ended if ended is not None else following)
 
 
 def _day_facts(recs, now, live, shift_end=None):
@@ -1850,10 +1865,11 @@ def day_guide(employee, day=None):
     if state["check_in"]:
         facts_row.append({"k": "In", "v": _fmt(state["check_in"].recorded_at)})
     if state["break_start"]:
-        # A break that was started and never ended still happened: the chip says so, and
-        # the end reads "now" because there is no end on the record.
+        # A break that was started and never ended still happened. The end reads "not
+        # ended" rather than a time: there is no end on the record, and a time would read
+        # as a break that is still running.
         break_end_text = (_fmt(state["break_end"].recorded_at) if state["break_end"] is not None
-                          else "now")
+                          else "not ended")
         facts_row.append({"k": "Break",
                           "v": f"{_fmt(state['break_start'].recorded_at)} - {break_end_text}"})
     if state["check_out"]:

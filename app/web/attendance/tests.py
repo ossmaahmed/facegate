@@ -2920,10 +2920,9 @@ class CalmPageTests(TestCase):
         self.assertEqual(guide["big"]["label"], "your 60-minute break is finished")
         self.assertEqual(guide["countdown"]["seconds_left"], 0)
 
-    def test_a_break_started_and_never_ended_says_so_and_shows_in_the_facts(self):
-        # The break has a start and no end, and a later check-in, so the card is in its
-        # plain checked-in state. The hours count in full because there is no length to
-        # take off, so the card has to say why instead of staying silent.
+    def test_the_punch_after_a_break_start_closes_the_break_at_its_own_time(self):
+        # A break is never left open across a later punch: the check-in at 13:20 is the
+        # break's end, so the day reads as the break it actually was.
         self.punch(AttendanceRecord.CHECK_IN, 9, 0)
         self.punch(AttendanceRecord.BREAK_START, 13, 10)
         # The later check-in is written straight in: the punch rules refuse a second one,
@@ -2933,14 +2932,23 @@ class CalmPageTests(TestCase):
             recorded_at=at(self.today, 13, 20), score=0.8,
         )
         freeze_clock(self, at(self.today, 14, 15))
+        state = services.punch_state(self.employee)
+        self.assertEqual(services._fmt(state["break_end"].recorded_at), "13:20")
         guide = services.day_guide(self.employee)
-        self.assertEqual(
-            guide["say"],
-            "Your break started at 13:10 and was never ended, so it is not counted in your hours.",
-        )
+        self.assertNotIn("never ended", guide["say"])
         facts = {row["k"]: row["v"] for row in guide["facts"]}
-        self.assertEqual(facts.get("Break"), "13:10 - now")
+        self.assertEqual(facts.get("Break"), "13:10 - 13:20")
         self.assertEqual(guide["primary"]["kind"], AttendanceRecord.CHECK_OUT)
+
+    def test_a_day_that_ends_on_a_break_start_says_the_break_was_never_ended(self):
+        # The one shape with no end: the last punch is the break start and nothing follows.
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        freeze_clock(self, at(self.today, 14, 15))
+        guide = services.day_guide(self.employee)
+        facts = {row["k"]: row["v"] for row in guide["facts"]}
+        self.assertEqual(facts.get("Break"), "13:10 - not ended")
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_END)
 
     def test_a_used_break_closes_the_window_on_the_card(self):
         # One break a day: the window stays on the card, so the card has to say that the
