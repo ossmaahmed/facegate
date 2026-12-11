@@ -16,13 +16,15 @@
       <div class="punch-item{% if punch.voided %} is-void{% endif %}" data-punch="{{ punch.id }}">
         <div class="punch-time num">{{ punch.time }}</div>
         <div class="punch-what">
-          <div class="punch-label">{{ punch.label }}{% if punch.voided %} <span class="punch-void">replaced</span>{% endif %}</div>
+          <div class="punch-label">{{ punch.label }}</div>
           <div class="punch-meta">{% if punch.fix_status == 'pending' %}Asked. The owner has not answered yet.{% else %}{{ punch.meta }}{% endif %}</div>
         </div>
         <div class="spacer"></div>
         {% if punch.fix_status == 'pending' %}
         <span class="badge badge-warn"><span class="dot"></span>Asked</span>
-        {% elif not punch.voided %}
+        {% elif punch.voided %}
+        <span class="badge badge-muted"><span class="dot"></span>Replaced</span>
+        {% else %}
         <button class="punch-fix" type="button" data-fix="{{ punch.id }}" data-when="{{ punch.time }}" data-kind="{{ punch.kind }}" data-label="{{ punch.label }}">Fix</button>
         {% endif %}
       </div>

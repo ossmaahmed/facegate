@@ -874,7 +874,6 @@ body.kiosk .btn-ghost:hover { background: rgba(255, 255, 255, .1); }
 .punch-what { min-width: 0; }
 .punch-label { font-size: 13px; font-weight: 600; color: var(--ink); }
 .punch-meta { font-size: 11.5px; color: var(--ink-3); margin-top: 2px; line-height: 1.45; }
-.punch-void { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-4); font-weight: 600; }
 .punch-item.is-void .punch-label { color: var(--ink-3); }
 .punch-item.is-empty { color: var(--ink-4); }
 .punch-item.is-empty .punch-label { color: var(--ink-4); font-weight: 550; }
