@@ -27,9 +27,12 @@ window.FaceGateMe = (function () {
   let undoLeft = 0;
   let lastFocus = Date.now();
 
-  function say(text) {
+  function say(text, tone) {
     const el = byId('calm-msg');
-    if (el) el.textContent = text || '';
+    if (!el) return;
+    el.textContent = text || '';
+    // A failure is not a hint: it is said in the warning colour, where the tap happened.
+    el.dataset.tone = text ? (tone || 'plain') : '';
   }
 
   function clockNow() {
@@ -159,52 +162,101 @@ window.FaceGateMe = (function () {
   let scanner = null;
   let wantedKind = null;
   let watching = false;
+  let cameraError = null;
 
   function cameraProblem() {
     if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) {
-      return 'This device has no camera. Use the kiosk at the entrance, or ask the owner to fix a punch.';
+      return 'The camera needs the page on localhost or https. Open it there, or use the kiosk at the entrance.';
     }
     return '';
   }
 
+  // The four ways a camera fails, said in words instead of one shrug, with the browser's
+  // own words after them so a screenshot of the page says exactly what happened.
+  function cameraFailure(err) {
+    const name = (err && err.name) || '';
+    const text = (err && err.message) || '';
+    let sentence = 'The camera did not start. Check the browser permission, or use the kiosk at the entrance.';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || /permission|denied/i.test(text)) {
+      sentence = 'The browser blocked the camera. Allow it for this site, then tap again.';
+    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || /not found|no device/i.test(text)) {
+      sentence = 'No camera on this device. Use the kiosk at the entrance.';
+    } else if (name === 'NotReadableError' || name === 'TrackStartError' || /could not start|in use|busy/i.test(text)) {
+      sentence = 'The camera is in use by another app. Close it, then tap again.';
+    } else if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+      sentence = 'This camera cannot give the picture the check needs. Try another browser.';
+    }
+    const detail = [name, text].filter(Boolean).join(': ');
+    return detail ? sentence + ' (' + detail + ')' : sentence;
+  }
+
+  function cameraButton(live) {
+    const stop = byId('calm-camera-stop');
+    if (stop) stop.textContent = live ? 'Stop camera' : 'Close';
+  }
+
+  /* The panel opens only once a stream is live, so it can never sit there saying
+     "Camera off". If the camera fails, the reason appears under the button that was
+     tapped, and the panel stays shut. */
   async function openCamera() {
     const problem = cameraProblem();
     if (problem) {
       say(problem);
       return false;
     }
-    const slot = byId('calm-camera');
-    if (slot) slot.hidden = false;
-    const video = byId('video');
-    try {
-      await window.FaceGate.startCamera(video);
-    } catch (err) {
-      say('The camera did not start. Check the browser permission, or use the kiosk at the entrance.');
-      return false;
-    }
+    cameraError = null;
+    say('Look at the camera to confirm it is you');
     scanner = window.FaceGateScanner.mount({
-      video: video,
+      video: byId('video'),
       statusEl: byId('camera-status'),
       stopAfterResult: true,
-      onState: (state) => { if (state === 'off' && !busy) closeCamera(); },
+      onError: (err) => { cameraError = err; },
+      onState: (state) => {
+        if (state === 'off' && !busy) closeCamera();
+        if (state === 'error') cameraButton(false);
+      },
       onResult: handleScan,
     });
-    scanner.start();
+    const live = await scanner.start();
+    if (!live) {
+      if (scanner) scanner.stop('failed');
+      scanner = null;
+      const slot = byId('calm-camera');
+      if (slot) slot.hidden = true;
+      if (window.console) {
+        window.console.warn('camera did not start:', (cameraError && cameraError.name) || 'error',
+                            (cameraError && cameraError.message) || '');
+      }
+      say(cameraFailure(cameraError), 'warn');
+      return false;
+    }
+    const slot = byId('calm-camera');
+    if (slot) slot.hidden = false;
+    cameraButton(true);
     say('Look at the camera to confirm it is you');
     return true;
   }
 
+  let closing = false;
+
   function closeCamera() {
+    // Stopping the scanner fires its own "off" state, which lands back here: without this
+    // guard the two would call each other for ever.
+    if (closing) return;
+    closing = true;
     if (scanner) scanner.stop('manual');
     scanner = null;
     window.FaceGate.stopStream(byId('video'));
     const slot = byId('calm-camera');
     if (slot) slot.hidden = true;
+    cameraButton(false);
     const status = byId('camera-status');
     if (status) {
       status.textContent = 'Camera off';
       status.dataset.state = 'idle';
     }
+    closing = false;
+    say('');
   }
 
   function handleScan(response, data) {
@@ -218,7 +270,6 @@ window.FaceGateMe = (function () {
     }
     if (response.ok && data.match && data.token) {
       token = data.token;
-      say('That is you.');
       const kind = wantedKind;
       wantedKind = null;
       closeCamera();
@@ -326,6 +377,7 @@ window.FaceGateMe = (function () {
 
   function showReceipt(receipt, undo) {
     if (!receipt) return;
+    say('');
     undoToken = undo || '';
     byId('receipt-title').textContent = receipt.verb || 'Recorded';
     byId('receipt-sub').textContent = receipt.date_label || '';

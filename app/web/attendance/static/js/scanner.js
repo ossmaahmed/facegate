@@ -22,6 +22,9 @@ window.FaceGateScanner = (function () {
     const video = options.video;
     const statusEl = options.statusEl;
     const onResult = options.onResult || function () {};
+    // The page that owns the camera gets the error itself, not only a sentence, so it can
+    // say whether the camera was blocked, missing or busy.
+    const onError = options.onError || function () {};
     const onState = options.onState || function () {};
     const stopAfterResult = !!options.stopAfterResult;
     const intervalMs = options.intervalMs || DEFAULT_INTERVAL_MS;
@@ -65,6 +68,7 @@ window.FaceGateScanner = (function () {
       } catch (err) {
         stream = null;
         setStatus('Camera unavailable', 'error');
+        onError(err);
         onState('error', err && err.message ? err.message : 'camera failed');
         return false;
       }

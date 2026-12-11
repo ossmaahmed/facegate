@@ -1377,6 +1377,8 @@ tr.is-searched td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
 .calm-clock.small { font-size: 64px; }
 .calm-under { font-size: 13px; color: var(--ink-3); }
 .calm-say { font-size: 15px; color: var(--ink-2); margin: 18px 0 26px; }
+#calm-msg { margin: 10px 0 0; min-height: 0; }
+#calm-msg[data-tone="warn"] { color: var(--warn-ink); }
 .calm-primary { width: 100%; height: 58px; font-size: 16px; border-radius: 14px; gap: 9px; }
 .calm-primary svg { width: 18px; height: 18px; }
 .calm-links { margin-top: 16px; display: flex; gap: 20px; justify-content: center; font-size: 13px; }

@@ -3024,3 +3024,40 @@ class CountsAndTenseTests(TestCase):
         self.assertEqual(guide["break_minutes"], 60)
         self.assertEqual(guide["big"]["label"], "left of your 60-minute break")
         self.assertEqual(guide["countdown"]["ends_at"], "14:10")
+
+
+class CameraFailureTests(TestCase):
+    """The camera says why it did not start, and never opens before it has a picture."""
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, password = make_employee()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+        self.client = Client()
+        self.client.post("/login", {"username": self.employee.username, "password": password})
+        self.page = pathlib.Path("attendance/templates/attendance/me.html").read_text()
+        self.script = pathlib.Path("attendance/static/js/me.js").read_text()
+
+    def test_the_status_line_sits_under_the_button_that_was_tapped(self):
+        button = self.page.index('id="calm-primary"')
+        message = self.page.index('id="calm-msg"')
+        links = self.page.index('class="calm-links"')
+        self.assertLess(button, message)
+        self.assertLess(message, links)
+
+    def test_no_leftover_scan_sentence(self):
+        self.assertNotIn("That is you", self.script)
+        self.assertNotIn("That is you", self.page)
+
+    def test_the_panel_opens_only_once_a_stream_is_live(self):
+        started = self.script.index("await scanner.start()")
+        shown = self.script.index("if (slot) slot.hidden = false")
+        self.assertLess(started, shown)
+
+    def test_each_camera_failure_is_named(self):
+        for phrase in ("blocked the camera", "No camera on this device",
+                       "in use by another app", "localhost or https"):
+            self.assertIn(phrase, self.script, phrase)
+
+    def test_the_panel_button_is_close_when_there_is_no_picture(self):
+        self.assertIn("'Close'", self.script)
