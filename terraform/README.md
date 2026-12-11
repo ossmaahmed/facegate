@@ -1,4 +1,4 @@
-# iVolve AWS infrastructure
+# AWS infrastructure
 
 This Terraform configuration creates:
 
