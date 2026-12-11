@@ -1,0 +1,40 @@
+{% extends "attendance/me_base.html" %}
+{% load static %}
+{% block title %}My punches - FaceGate{% endblock %}
+{% block page_title %}My punches{% endblock %}
+{% block content %}
+<div class="col full">
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title">Today's punches</div>
+        <div class="card-sub">Every punch of the day, in the order it was recorded.</div>
+      </div>
+    </div>
+    <div class="punch-list" id="punch-list">
+      {% for punch in punches %}
+      <div class="punch-item{% if punch.voided %} is-void{% endif %}" data-punch="{{ punch.id }}">
+        <div class="punch-time num">{{ punch.time }}</div>
+        <div class="punch-what">
+          <div class="punch-label">{{ punch.label }}{% if punch.voided %} <span class="punch-void">replaced</span>{% endif %}</div>
+          <div class="punch-meta">{% if punch.fix_status == 'pending' %}Asked. The owner has not answered yet.{% else %}{{ punch.meta }}{% endif %}</div>
+        </div>
+        <div class="spacer"></div>
+        {% if punch.fix_status == 'pending' %}
+        <span class="badge badge-warn"><span class="dot"></span>Asked</span>
+        {% elif not punch.voided %}
+        <button class="punch-fix" type="button" data-fix="{{ punch.id }}" data-when="{{ punch.time }}" data-kind="{{ punch.kind }}" data-label="{{ punch.label }}">Fix</button>
+        {% endif %}
+      </div>
+      {% empty %}
+      <div class="feed-empty">Nothing recorded yet today.</div>
+      {% endfor %}
+    </div>
+    <div class="table-foot">
+      <span>A fix is a question, not a change: the owner answers it and the punch stays as it is until then.</span>
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block overlays %}{% include "attendance/_fix_sheet.html" %}{% endblock %}
+{% block scripts %}<script src="{% static 'js/me.js' %}"></script>{% endblock %}

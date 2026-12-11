@@ -551,7 +551,7 @@ def punch_panel(employee, day=None, payload=None):
     """Everything the kiosk and the employee page need to show one person's next punch."""
     day = day or timezone.localdate()
     local_now = timezone.localtime()
-    payload = payload or schedule_payload(day)
+    payload = payload or day_hours(employee, day)
     state = punch_state(employee, day)
     primary = _punch_primary(state, payload, local_now)
     badge, badge_kind = _punch_badge(state, payload)
@@ -1673,6 +1673,33 @@ def request_early_leave(employee, leave_at, reason, note=""):
     return fix, None
 
 
+def day_hours(employee, day=None):
+    """The hours in force on this day: the ones the day's first punch was recorded under.
+
+    A punch carries its shift, break window and grace, so a day keeps the hours it started
+    with even after the schedule is edited. Before the first punch nothing is frozen yet,
+    so the saved schedule is used.
+
+    The card prints these hours and the guide decides from them, and both read them from
+    here on purpose: a page that says one break window while the button follows another is
+    a page that lies about the only thing it is there to do.
+    """
+    day = day or timezone.localdate()
+    payload = schedule_payload(day)
+    recs = day_records(employee, day)
+    if not recs:
+        return payload
+    first = recs[0]
+    return {
+        "working_day": payload.get("working_day", True),
+        "shift_start": first.shift_start,
+        "shift_end": first.shift_end,
+        "break_start": first.break_start,
+        "break_end": first.break_end,
+        "grace_minutes": first.grace_minutes,
+    }
+
+
 def day_guide(employee, day=None):
     """The whole employee page in one payload: what to show big, what to say, what to offer.
 
@@ -1681,23 +1708,11 @@ def day_guide(employee, day=None):
     """
     day = day or timezone.localdate()
     now = timezone.localtime()
-    payload = schedule_payload(day)
+    hours = day_hours(employee, day)
     recs = day_records(employee, day)
-    if recs:
-        first = recs[0]
-        snapshot = {
-            "working_day": payload.get("working_day", True),
-            "shift_start": first.shift_start,
-            "shift_end": first.shift_end,
-            "break_start": first.break_start,
-            "break_end": first.break_end,
-            "grace_minutes": first.grace_minutes,
-        }
-    else:
-        snapshot = payload
     state = punch_state(employee, day)
-    facts = _day_facts(recs, timezone.now(), day == now.date(), snapshot.get("shift_end"))
-    primary = _punch_primary(state, payload, now)
+    facts = _day_facts(recs, timezone.now(), day == now.date(), hours.get("shift_end"))
+    primary = _punch_primary(state, hours, now)
     leave = approved_leave(employee, day)
     waiting = pending_leave(employee, day)
     reminder = None
@@ -1705,7 +1720,7 @@ def day_guide(employee, day=None):
 
     # The break countdown runs from the tap, never from the clock.
     if state["on_break"]:
-        length = break_minutes(snapshot)
+        length = break_minutes(hours)
         started = timezone.localtime(state["break_start"].recorded_at)
         ends = started + dt.timedelta(minutes=length)
         left = int((ends - now).total_seconds())
@@ -1720,38 +1735,38 @@ def day_guide(employee, day=None):
                 "text": "Your break is over. End it when you are back.",
                 "action": {"kind": AttendanceRecord.BREAK_END, "label": "End break"},
             }
-    elif state["checked_in"] and not state["break_taken"] and payload.get("break_start"):
-        window_start = _aware(day, payload["break_start"])
-        window_end = _aware(day, payload["break_end"]) if payload.get("break_end") else window_start
+    elif state["checked_in"] and not state["break_taken"] and hours.get("break_start"):
+        window_start = _aware(day, hours["break_start"])
+        window_end = _aware(day, hours["break_end"]) if hours.get("break_end") else window_start
         seconds_to_window = (window_start - now).total_seconds()
         if 0 < seconds_to_window <= BREAK_REMINDER_MINUTES * 60:
             reminder = {
                 "kind": "break_soon",
                 "text": f"Your break window opens in {BREAK_REMINDER_MINUTES} minutes",
-                "detail": break_label(payload),
+                "detail": break_label(hours),
                 "action": {"kind": AttendanceRecord.BREAK_START, "label": "Start break"},
             }
         elif window_start <= now <= window_end:
             reminder = {
                 "kind": "break_open",
                 "text": "Your break window is open",
-                "detail": break_label(payload),
+                "detail": break_label(hours),
                 "action": {"kind": AttendanceRecord.BREAK_START, "label": "Start break"},
             }
 
-    if reminder is None and state["checked_in"] and payload.get("shift_end"):
-        ends = _aware(day, payload["shift_end"])
+    if reminder is None and state["checked_in"] and hours.get("shift_end"):
+        ends = _aware(day, hours["shift_end"])
         seconds_to_end = (ends - now).total_seconds()
         if 0 < seconds_to_end <= SHIFT_END_REMINDER_MINUTES * 60:
             reminder = {
                 "kind": "shift_ending",
                 "text": f"Your shift ends in {SHIFT_END_REMINDER_MINUTES} minutes",
-                "detail": _fmt_time(payload["shift_end"]),
+                "detail": _fmt_time(hours["shift_end"]),
             }
         elif seconds_to_end <= 0 and not state["done"]:
             reminder = {
                 "kind": "shift_over",
-                "text": f"Your shift ended at {_fmt_time(payload['shift_end'])}. Check out when you are ready.",
+                "text": f"Your shift ended at {_fmt_time(hours['shift_end'])}. Check out when you are ready.",
                 "detail": "",
             }
 
@@ -1769,15 +1784,15 @@ def day_guide(employee, day=None):
     elif countdown:
         minutes_left = countdown["seconds_left"] // 60
         big = {"value": f"{countdown['seconds_left'] // 60:02d}:{countdown['seconds_left'] % 60:02d}",
-               "label": f"left of your {break_minutes(snapshot)}-minute break"}
+               "label": f"left of your {break_minutes(hours)}-minute break"}
         line = f"Your break ends at {countdown['ends_at']}"
         say = f"You are on break until {countdown['ends_at']}. Take the full break if you need it."
     elif state["checked_in"]:
         big = {"value": now.strftime("%H:%M"), "label": f"You are checked in. {_duration(facts['net_seconds'])} so far."}
-        line = f"Break window {break_label(payload) or 'not set'}"
+        line = f"Break window {break_label(hours) or 'not set'}"
         say = ""
     else:
-        start_clock = payload.get("shift_start")
+        start_clock = hours.get("shift_start")
         if not start_clock:
             label = "Not checked in yet"
         elif now.time() >= start_clock:
@@ -1797,10 +1812,10 @@ def day_guide(employee, day=None):
 
     facts_row = []
     # The hours that were in force when the day started, not the ones saved since.
-    if snapshot.get("shift_start"):
-        facts_row.append({"k": "Shift", "v": shift_label(snapshot)})
-    if snapshot.get("break_start"):
-        facts_row.append({"k": "Break window", "v": break_label(snapshot)})
+    if hours.get("shift_start"):
+        facts_row.append({"k": "Shift", "v": shift_label(hours)})
+    if hours.get("break_start"):
+        facts_row.append({"k": "Break window", "v": break_label(hours)})
     if state["check_in"]:
         facts_row.append({"k": "In", "v": _fmt(state["check_in"].recorded_at)})
     if state["break_start"] and state["break_end"]:
@@ -1831,10 +1846,10 @@ def day_guide(employee, day=None):
         "countdown": countdown,
         "banner": banner,
         "leave": ({"status": leave.status, "at": _fmt_time(leave.leave_at)} if leave else None),
-        "shift_end_24": _fmt_time(snapshot.get("shift_end")) if snapshot.get("shift_end") else "",
-        "break_minutes": break_minutes(snapshot),
-        "shift": shift_label(payload),
-        "break_window": break_label(payload),
+        "shift_end_24": _fmt_time(hours.get("shift_end")) if hours.get("shift_end") else "",
+        "break_minutes": break_minutes(hours),
+        "shift": shift_label(hours),
+        "break_window": break_label(hours),
         "punches": punch_rows(employee, day),
         "left_early_minutes": (_early_minutes(state["check_out"]) if state["done"] else 0),
     }

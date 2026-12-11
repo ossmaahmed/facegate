@@ -3,24 +3,24 @@
   <div class="card-head">
     <div>
       <div class="card-title">Your week</div>
-      <div class="card-sub">Your days this week <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.worked }}</b> worked <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.late }}</b> late <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.leave }}</b> on leave <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.rest }}</b> rest <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.net }}</b> net</div>
+      <div class="card-sub">This week {{ summary.week_label }} <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.late }}</b> late <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.leave }}</b> on leave <span aria-hidden="true">&middot;</span> <b>{{ summary.totals.rest }}</b> rest</div>
     </div>
     <div class="spacer"></div>
     <div class="week-nav">
       {% if summary.can_go_back %}
-      <a class="icon-btn" href="/me?week={{ summary.prev }}" aria-label="Previous week"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></a>
+      <a class="icon-btn" href="/me/week?week={{ summary.prev }}" aria-label="Previous week"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></a>
       {% else %}
       <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></span>
       {% endif %}
       <span class="week-pill">{{ summary.short_label }} <span class="yr">{{ summary.year }}</span></span>
       {% if summary.can_go_forward %}
-      <a class="icon-btn" href="/me?week={{ summary.next }}" aria-label="Next week"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
+      <a class="icon-btn" href="/me/week?week={{ summary.next }}" aria-label="Next week"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></a>
       {% else %}
       <span class="icon-btn disabled" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></span>
       {% endif %}
     </div>
-    {% if not summary.is_current_week %}<a class="btn btn-2 btn-sm" href="/me">Today</a>{% endif %}
-    <form class="day-search" method="get" action="/me">
+    {% if not summary.is_current_week %}<a class="btn btn-2 btn-sm" href="/me/week">Today</a>{% endif %}
+    <form class="day-search" method="get" action="/me/week">
       <input type="date" id="week-jump" name="day" value="{{ summary.picked_iso }}" aria-label="Find a day">
       <button class="btn btn-2 btn-sm visually-hidden" type="submit">Go</button>
     </form>

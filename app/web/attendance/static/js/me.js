@@ -458,9 +458,12 @@ window.FaceGateMe = (function () {
 
   let fixTarget = null;
 
-  function openFix(punchId, when, kind) {
+  function openFix(punchId, when, kind, label) {
     fixTarget = punchId;
-    byId('fix-sub').textContent = when ? (kind || 'Punch') + ' at ' + when : '';
+    // The words on the page, not the code's own name for the punch.
+    const what = label || { check_in: 'Check in', break_start: 'Start break',
+                            break_end: 'End break', check_out: 'Check out' }[kind] || 'Punch';
+    byId('fix-sub').textContent = when ? what + ' at ' + when : '';
     byId('fix-msg').textContent = '';
     byId('fix-sheet').hidden = false;
   }
@@ -478,13 +481,45 @@ window.FaceGateMe = (function () {
     if (data.ok) {
       byId('fix-sheet').hidden = true;
       say(data.message || 'Asked. The owner has not answered yet.');
-      refresh();
+      // On the punches page the row itself has to say "Asked", and that list is painted by
+      // the server: reload it. On the card, a repaint is enough.
+      if (byId('calm')) refresh();
+      else window.location.reload();
     } else {
       byId('fix-msg').textContent = data.message || 'That did not go through.';
     }
   }
 
   /* ---------- days off ---------- */
+
+  /* A request still waiting can be changed or taken back, from the days-off page. */
+  async function withdrawLeave(id) {
+    const res = await postJSON('/api/leave/' + id + '/withdraw', {});
+    const data = (res && res.data) || {};
+    const msg = byId('leave-msg');
+    if (data.ok) {
+      window.location.reload();
+      return;
+    }
+    if (msg) msg.textContent = data.message || 'That did not go through.';
+  }
+
+  async function editLeave(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const id = form.dataset.form;
+    const res = await postJSON('/api/leave/' + id + '/edit', {
+      day: (form.querySelector('input[name="day"]') || {}).value || '',
+      note: (form.querySelector('input[name="note"]') || {}).value || '',
+    });
+    const data = (res && res.data) || {};
+    const msg = byId('leave-msg');
+    if (data.ok) {
+      window.location.reload();
+      return;
+    }
+    if (msg) msg.textContent = data.message || 'That did not change.';
+  }
 
   async function sendDayOff(event) {
     event.preventDefault();
@@ -530,19 +565,8 @@ window.FaceGateMe = (function () {
     }
     const stop = byId('calm-camera-stop');
     if (stop) stop.addEventListener('click', () => { closeCamera(); say(''); });
-    const fix = byId('calm-fix');
-    if (fix) {
-      fix.addEventListener('click', (event) => {
-        event.preventDefault();
-        const item = document.querySelector('#punch-list .punch-fix');
-        if (item) openFix(item.dataset.fix, item.dataset.when, item.dataset.kind);
-        else {
-          const more = byId('calm-punches');
-          if (more) more.open = true;
-          say('Nothing recorded today to fix.');
-        }
-      });
-    }
+    // "Fix a punch" is a plain link to the punches page now: the punches have a page of
+    // their own, and the week and the days off sit beside it in the sidebar.
     const leave = byId('calm-leave');
     if (leave) leave.addEventListener('click', (event) => { event.preventDefault(); openLeaveSheet(); });
     const guardCancel = byId('guard-cancel');
@@ -564,7 +588,8 @@ window.FaceGateMe = (function () {
     const fixForm = byId('fix-form');
     if (fixForm) fixForm.addEventListener('submit', sendFix);
     document.querySelectorAll('#punch-list [data-fix]').forEach((btn) => {
-      btn.addEventListener('click', () => openFix(btn.dataset.fix, btn.dataset.when, btn.dataset.kind));
+      btn.addEventListener('click', () => openFix(btn.dataset.fix, btn.dataset.when,
+                                                  btn.dataset.kind, btn.dataset.label));
     });
     const leaveCancel = byId('leave-cancel');
     if (leaveCancel) leaveCancel.addEventListener('click', () => { byId('leave-sheet').hidden = true; });
@@ -572,6 +597,26 @@ window.FaceGateMe = (function () {
     if (leaveForm) leaveForm.addEventListener('submit', sendLeave);
     const dayOff = byId('leave-form');
     if (dayOff) dayOff.addEventListener('submit', sendDayOff);
+    document.querySelectorAll('#leave-list form[data-form]').forEach((form) => {
+      form.addEventListener('submit', editLeave);
+    });
+    const leaveList = byId('leave-list');
+    if (leaveList) {
+      leaveList.addEventListener('click', (event) => {
+        const edit = event.target.closest('[data-edit]');
+        const discard = event.target.closest('[data-discard]');
+        const cancel = event.target.closest('[data-cancel]');
+        if (edit) {
+          const form = byId('leave-edit-' + edit.dataset.edit);
+          if (form) form.hidden = !form.hidden;
+        } else if (discard) {
+          const form = byId('leave-edit-' + discard.dataset.discard);
+          if (form) form.hidden = true;
+        } else if (cancel) {
+          withdrawLeave(cancel.dataset.cancel);
+        }
+      });
+    }
     // A time field typed by hand: 9:5 becomes 09:05 without the browser's locale clock.
     const at = byId('leave-at');
     if (at) {
@@ -593,8 +638,10 @@ window.FaceGateMe = (function () {
     setTitle();
     tickClock();
     setInterval(tickClock, 15000);
-    // The page repaints itself every half minute so a schedule the owner just saved shows
-    // up without a reload. A tab coming back into focus asks once, and never stacks.
+    // The card repaints itself every half minute so the clock moving into a break window
+    // shows up without a reload, and a tab coming back into focus asks once. A page
+    // without the card has nothing to repaint, so it does not ask.
+    if (!byId('calm')) return;
     setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 30000);
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && Date.now() - lastFocus > 5000) {
@@ -605,7 +652,7 @@ window.FaceGateMe = (function () {
     // The card is already on screen, painted by the server. This reads the same payload
     // back so the countdown and the repaints work from the numbers the server sent.
     const seed = byId('calm-data');
-    if (seed) {
+    if (seed && byId('calm')) {
       try {
         paint(JSON.parse(seed.textContent));
       } catch (err) {

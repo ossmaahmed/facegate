@@ -1,0 +1,28 @@
+{% comment %}The fix sheet: a question to the owner about one punch. It lives on the
+   punches page, which is the page that lists the punches.{% endcomment %}
+<div class="sheet-overlay" id="fix-sheet" hidden>
+  <div class="fix-card" role="dialog" aria-modal="true" aria-labelledby="fix-title">
+    <h2 id="fix-title">Fix this punch</h2>
+    <p class="fix-sub" id="fix-sub"></p>
+    <form id="fix-form">
+      {% for value, label in fix_reasons %}
+      <label class="fix-option">
+        <input type="radio" name="reason" value="{{ value }}"{% if forloop.first %} checked{% endif %}>
+        <span class="fix-option-body">
+          <span class="fix-option-title">{{ label }}</span>
+          <span class="fix-option-note">{% if value == 'not_mine' %}I did not check out. Remove this punch and keep my day open.{% elif value == 'wrong_time' %}Recorded at the wrong moment; it should read a different time.{% else %}I was stepping out for a break, not going home.{% endif %}</span>
+        </span>
+      </label>
+      {% endfor %}
+      <label class="field fix-note">
+        <span>Note for the owner (optional)</span>
+        <input class="input" type="text" id="fix-note" maxlength="200" placeholder="I scanned twice by mistake.">
+      </label>
+      <p class="hint" id="fix-msg" role="status"></p>
+      <div class="fix-actions">
+        <button class="btn btn-2" id="fix-cancel" type="button">Cancel</button>
+        <button class="btn" id="fix-send" type="submit">Send to owner</button>
+      </div>
+    </form>
+  </div>
+</div>

@@ -1058,7 +1058,7 @@ class MyAttendanceTests(TestCase):
             shift_start=dt.time(8, 0), shift_end=dt.time(16, 0), grace_minutes=5,
         )
         set_schedule(self.today.weekday(), "10:00", "19:00")
-        response = self.client.get("/me?day=" + yesterday.isoformat())
+        response = self.client.get("/me/week?day=" + yesterday.isoformat())
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "08:00 - 16:00")
         # Jumping to a day marks it in the week.
@@ -1071,7 +1071,7 @@ class MyAttendanceTests(TestCase):
                                         recorded_at=at(first, 9, 0), score=0.8)
         summary = services.week_summary(self.sara)
         self.assertTrue(summary["can_go_back"])
-        older = self.client.get("/me?week=" + summary["prev"])
+        older = self.client.get("/me/week?week=" + summary["prev"])
         self.assertEqual(older.status_code, 200)
         # The week before the first recorded day cannot be reached.
         before = services.week_summary(self.sara, anchor=first - dt.timedelta(days=7))
@@ -1082,17 +1082,17 @@ class MyAttendanceTests(TestCase):
                                         recorded_at=at(self.today, 9, 0), score=0.8)
         summary = services.month_summary(self.sara)
         self.assertFalse(summary["can_go_back"])
-        self.assertContains(self.client.get("/me"), "icon-btn disabled")
+        self.assertContains(self.client.get("/me/week"), "icon-btn disabled")
 
     def test_a_garbage_week_falls_back_to_this_week(self):
-        response = self.client.get("/me?week=not-a-date")
+        response = self.client.get("/me/week?week=not-a-date")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(services.week_summary(self.sara)["week_start"],
                          services._week_start(self.today).isoformat())
 
     def test_a_rest_day_says_so_and_is_not_absent(self):
         set_schedule(self.today.weekday(), "09:00", "17:00", working_day=False)
-        response = self.client.get("/me")
+        response = self.client.get("/me/week")
         self.assertContains(response, "Rest day")
         summary = services.month_summary(self.sara)
         today_row = summary["days"][0]
@@ -1404,7 +1404,7 @@ class LeaveTests(TestCase):
         other, _ = make_employee("Omar Adel")
         LeaveRequest.objects.create(employee=other, day=self.tomorrow, note="omar only")
         LeaveRequest.objects.create(employee=self.sara, day=self.tomorrow, note="sara only")
-        page = self.employee_client.get("/me")
+        page = self.employee_client.get("/me/days-off")
         self.assertContains(page, "sara only")
         self.assertNotContains(page, "omar only")
 
@@ -1508,7 +1508,7 @@ class LeaveEditTests(TestCase):
     def test_the_page_offers_edit_and_cancel_only_on_waiting_requests(self):
         self.ask()
         LeaveRequest.objects.create(employee=self.sara, day=self.later, status=LeaveRequest.APPROVED)
-        page = self.client.get("/me").content.decode()
+        page = self.client.get("/me/days-off").content.decode()
         self.assertEqual(page.count('data-edit="'), 1)
         self.assertEqual(page.count('data-cancel="'), 1)
 
@@ -1543,7 +1543,7 @@ class ApprovedLeaveShowsTests(TestCase):
         self.assertEqual(row["status_kind"], "leave")
         self.assertEqual(summary["totals"]["leave"], 1)
         self.assertEqual(summary["totals"]["absent"], 0)
-        page = self.client.get("/me").content.decode()
+        page = self.client.get("/me/week").content.decode()
         self.assertIn("badge-leave", page)
         self.assertIn("On leave", page)
 
@@ -2519,7 +2519,7 @@ class WeekPageTests(TestCase):
         login_owner(self.owner)
 
     def test_the_employee_page_shows_the_week(self):
-        page = self.employee.get("/me?week=2026-12-07")
+        page = self.employee.get("/me/week?week=2026-12-07")
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, "Your week")
         self.assertContains(page, 'class="week"')
@@ -2530,7 +2530,7 @@ class WeekPageTests(TestCase):
         # Forward reaches the week a request is waiting in, so 16 December is reachable.
         LeaveRequest.objects.create(employee=self.sara, day=dt.date(2026, 12, 21),
                                     status=LeaveRequest.PENDING, note="Family")
-        page = self.employee.get("/me?day=2026-12-16")
+        page = self.employee.get("/me/week?day=2026-12-16")
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, "You jumped here")
         self.assertContains(page, "14 - 20 Dec")
@@ -2983,7 +2983,7 @@ class CountsAndTenseTests(TestCase):
             recorded_at=at(self.today, 9, 0), score=0.9,
             shift_start=dt.time(9, 0), shift_end=dt.time(17, 0), grace_minutes=5,
         )
-        page = self.client.get("/me")
+        page = self.client.get("/me/week")
         self.assertContains(page, "1 day ·")
         self.assertNotContains(page, "1 days")
 
@@ -2995,7 +2995,7 @@ class CountsAndTenseTests(TestCase):
                 recorded_at=at(day, 9, 0), score=0.9,
                 shift_start=dt.time(9, 0), shift_end=dt.time(17, 0), grace_minutes=5,
             )
-        self.assertContains(self.client.get("/me"), "2 days ·")
+        self.assertContains(self.client.get("/me/week"), "2 days ·")
 
     def test_the_owner_headcount_says_one_employee(self):
         owner = Client()
@@ -3061,3 +3061,156 @@ class CameraFailureTests(TestCase):
 
     def test_the_panel_button_is_close_when_there_is_no_picture(self):
         self.assertIn("'Close'", self.script)
+
+
+class MePagesTests(TestCase):
+    """The employee's own area is four pages in the sidebar, not folds under the card."""
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, password = make_employee()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+        self.client = Client()
+        self.client.post("/login", {"username": self.employee.username, "password": password})
+
+    def test_the_sidebar_offers_the_four_pages(self):
+        page = self.client.get("/me")
+        for href, label in (("/me", "My attendance"), ("/me/week", "My week"),
+                            ("/me/days-off", "Days off"), ("/me/punches", "My punches")):
+            self.assertContains(page, 'href="%s"' % href)
+            self.assertContains(page, label)
+
+    def test_the_card_has_nothing_folded_under_it(self):
+        page = self.client.get("/me")
+        self.assertNotContains(page, "Open the week")
+        self.assertNotContains(page, "<details")
+        self.assertNotContains(page, "calm-week-panel")
+
+    def test_every_page_answers_and_marks_its_own_row(self):
+        for path, label in (("/me", "My attendance"), ("/me/week", "My week"),
+                            ("/me/days-off", "Days off"), ("/me/punches", "My punches")):
+            page = self.client.get(path)
+            self.assertEqual(page.status_code, 200)
+            self.assertContains(page, 'class="active" href="%s"' % path)
+            self.assertContains(page, '<div class="page-title">%s</div>' % label)
+
+    def test_the_week_page_carries_the_whole_week(self):
+        page = self.client.get("/me/week")
+        self.assertContains(page, "Your week")
+        self.assertContains(page, 'class="week"')
+        # The day search stays on this page instead of jumping back to the card.
+        self.assertContains(page, 'action="/me/week"')
+        self.assertContains(page, 'id="week-jump"')
+
+    def test_the_week_page_can_still_be_asked_for_another_week(self):
+        back = (self.today - dt.timedelta(days=7)).isoformat()
+        page = self.client.get("/me/week?week=" + back)
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Your week")
+        # A week behind today has somewhere to go forward to, and the arrow stays here.
+        self.assertContains(page, 'href="/me/week?week=')
+
+    def test_the_punches_page_lists_todays_punches_and_offers_the_fix(self):
+        AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.CHECK_IN,
+            recorded_at=at(self.today, 9, 0), score=0.8,
+        )
+        page = self.client.get("/me/punches")
+        self.assertContains(page, "Today's punches")
+        self.assertContains(page, 'id="punch-list"')
+        self.assertContains(page, ">Fix</button>")
+
+    def test_the_days_off_page_holds_the_form_and_the_requests(self):
+        page = self.client.get("/me/days-off")
+        self.assertContains(page, 'id="leave-form"')
+        self.assertContains(page, 'id="leave-list"')
+
+    def test_the_card_sends_a_punch_fix_to_its_own_page(self):
+        page = self.client.get("/me")
+        self.assertContains(page, 'href="/me/punches"')
+
+    def test_no_page_prints_a_template_comment(self):
+        # A {# ... #} comment that spans two lines is printed on the page instead of being
+        # dropped, and it reads as leaked code at the bottom of the screen.
+        for path in ("/me", "/me/week", "/me/days-off", "/me/punches"):
+            self.assertNotContains(self.client.get(path), "{#")
+
+    def test_the_four_pages_are_for_the_signed_in_employee_only(self):
+        anonymous = Client()
+        for path in ("/me", "/me/week", "/me/days-off", "/me/punches"):
+            response = anonymous.get(path)
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("/login?next=", response["Location"])
+
+
+class BreakWindowPrimaryTests(TestCase):
+    """An open break window makes Start break the big button.
+
+    The card prints the hours the day was started under, so the guide has to decide from
+    those same hours. It used to decide from the saved schedule while printing the frozen
+    one, and the two could disagree: his card said the window was open and the button said
+    Check out.
+    """
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, password = make_employee()
+        # The schedule saved now is not the schedule this day started with.
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5)
+        self.client = Client()
+        self.client.post("/login", {"username": self.employee.username, "password": password})
+
+    def start_day(self, window=("04:33", "05:33"), at_clock=(0, 8)):
+        AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.CHECK_IN,
+            recorded_at=at(self.today, *at_clock), score=0.8,
+            shift_start=dt.time(0, 0), shift_end=dt.time(7, 0),
+            break_start=dt.time(*[int(x) for x in window[0].split(":")]),
+            break_end=dt.time(*[int(x) for x in window[1].split(":")]),
+            grace_minutes=5,
+        )
+
+    def guide_at(self, hour, minute):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, hour, minute)):
+            return services.day_guide(self.employee)
+
+    def test_the_window_being_open_makes_start_break_the_big_button(self):
+        self.start_day()
+        guide = self.guide_at(4, 36)
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_START)
+        self.assertEqual(guide["reminder"]["kind"], "break_open")
+
+    def test_a_page_opened_mid_window_does_not_need_the_earlier_reminder(self):
+        # Nothing ran at 04:28. The page is asked for the first time three minutes into the
+        # window, and it still says what is true now.
+        self.start_day()
+        self.assertEqual(self.guide_at(4, 28)["reminder"]["kind"], "break_soon")
+        guide = self.guide_at(4, 36)
+        self.assertEqual(guide["primary"]["label"], "Start break")
+        self.assertEqual(guide["reminder"]["text"], "Your break window is open")
+
+    def test_the_button_goes_back_to_check_out_when_the_window_closes(self):
+        self.start_day()
+        self.assertEqual(self.guide_at(5, 32)["primary"]["kind"], AttendanceRecord.BREAK_START)
+        self.assertEqual(self.guide_at(5, 40)["primary"]["kind"], AttendanceRecord.CHECK_OUT)
+
+    def test_a_taken_break_leaves_end_break_as_the_big_button(self):
+        self.start_day()
+        AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.BREAK_START,
+            recorded_at=at(self.today, 4, 40), score=0.8,
+        )
+        self.assertEqual(self.guide_at(4, 45)["primary"]["kind"], AttendanceRecord.BREAK_END)
+
+    def test_the_card_and_the_button_read_the_same_hours(self):
+        self.start_day()
+        guide = self.guide_at(4, 36)
+        self.assertEqual(guide["break_window"], "04:33 - 05:33")
+        self.assertEqual(guide["facts"][1]["v"], "04:33 - 05:33")
+
+    def test_the_page_itself_shows_start_break_inside_the_window(self):
+        self.start_day()
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 4, 36)):
+            page = self.client.get("/me")
+        self.assertContains(page, 'data-kind="break_start"')
+        self.assertContains(page, "Your break window is open")

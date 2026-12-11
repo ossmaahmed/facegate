@@ -409,31 +409,73 @@ def api_leave_decide(request, leave_id):
     })
 
 
+def _me_page_context(request, active):
+    """The pieces every page of the employee's own area shares.
+
+    The employee's pages read the session, never an id in the URL, so the sidebar and the
+    card can never be about two different people.
+    """
+    employee = current_employee(request)
+    return {
+        "employee": employee,
+        "initials": "".join(part[0] for part in employee.name.split()[:2]).upper(),
+        "active": active,
+    }
+
+
 @ensure_csrf_cookie
 @employee_page
 def me_page(request):
-    employee = current_employee(request)
+    """The card: today, one number, one button. The week and the rest are pages beside it."""
+    context = _me_page_context(request, "attendance")
+    context.update({
+        "guide": day_guide(context["employee"]),
+        "leave_reasons": FixRequest.LEAVE_REASONS,
+    })
+    return render(request, "attendance/me.html", context)
+
+
+@ensure_csrf_cookie
+@employee_page
+def me_week_page(request):
+    """The employee's own week, on its own page, reached from the sidebar."""
+    context = _me_page_context(request, "week")
     day = _parse_any_day(request.GET.get("day"))
     week = _parse_any_day(request.GET.get("week"))
     # A picked day wins over a week: it is the more specific request.
-    summary = week_summary(employee, anchor=day or week or timezone.localdate(),
-                           picked_day=day)
-    guide = day_guide(employee)
+    summary = week_summary(
+        context["employee"], anchor=day or week or timezone.localdate(), picked_day=day
+    )
     totals = summary["totals"]
     worked = totals["worked"]
+    # The line the card used to carry under the strip: how many days, how many hours.
     summary["week_label"] = f"· {worked} day{'' if worked == 1 else 's'} · {totals['net']}"
-    return render(request, "attendance/me.html", {
-        "employee": employee,
-        "summary": summary,
-        "leave_requests": employee_leave_rows(employee),
-        "guide": guide,
-        "guide_json": json.dumps(guide, default=str),
-        "punches": guide["punches"],
-        "fix_reasons": FixRequest.REASONS,
-        "leave_reasons": FixRequest.LEAVE_REASONS,
+    context["summary"] = summary
+    return render(request, "attendance/me_week.html", context)
+
+
+@ensure_csrf_cookie
+@employee_page
+def me_days_off_page(request):
+    """Days off: ask for one, and see what the owner answered."""
+    context = _me_page_context(request, "days-off")
+    context.update({
+        "leave_requests": employee_leave_rows(context["employee"]),
         "today_iso": timezone.localdate().isoformat(),
-        "initials": "".join(part[0] for part in employee.name.split()[:2]).upper(),
     })
+    return render(request, "attendance/me_days_off.html", context)
+
+
+@ensure_csrf_cookie
+@employee_page
+def me_punches_page(request):
+    """Today's punches, and the fix that asks the owner about one of them."""
+    context = _me_page_context(request, "punches")
+    context.update({
+        "punches": punch_rows(context["employee"]),
+        "fix_reasons": FixRequest.REASONS,
+    })
+    return render(request, "attendance/me_punches.html", context)
 
 
 LIVENESS_TOKEN_SALT = "facegate-liveness"

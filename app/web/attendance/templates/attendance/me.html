@@ -1,50 +1,8 @@
-{% extends "attendance/base.html" %}
+{% extends "attendance/me_base.html" %}
 {% load static %}
 {% block title %}My attendance - FaceGate{% endblock %}
-{% block body_class %}dash{% endblock %}
-{% block shell %}
-<div class="shell">
-
-  <aside class="sidebar">
-    <a class="brand" href="/me">
-      <span class="logo">F</span>
-      <div>
-        <div class="brand-name">FaceGate</div>
-        <div class="brand-sub">Attendance</div>
-      </div>
-    </a>
-
-    <nav class="nav">
-      <div class="nav-label">Personal</div>
-      <a class="active" href="/me"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 11h18"/></svg>My attendance</a>
-    </nav>
-
-    <div class="sidebar-foot">
-      <div class="user">
-        <span class="avatar avatar-lg">{{ initials }}</span>
-        <div class="user-meta">
-          <div class="user-name">{{ employee.name }}</div>
-          <div class="user-role">Employee</div>
-        </div>
-      </div>
-      <form class="logout-form" method="post" action="/logout">{% csrf_token %}
-        <button type="submit"><svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</button>
-      </form>
-    </div>
-  </aside>
-
-  <div class="main">
-    <header class="topbar">
-      <div>
-        <div class="page-title">My attendance</div>
-      </div>
-      <div class="spacer"></div>
-      <form method="post" action="/logout" class="inline">{% csrf_token %}
-        <button class="btn btn-2" type="submit"><svg viewBox="0 0 24 24"><path d="M15 12H3M7 8l-4 4 4 4"/><path d="M11 4h8a2 2 0 012 2v12a2 2 0 01-2 2h-8"/></svg>Sign out</button>
-      </form>
-    </header>
-
-    <div class="content">
+{% block page_title %}My attendance{% endblock %}
+{% block content %}
       <div class="calm" id="calm" data-state="{{ guide.state }}">
 
         <div class="calm-day" id="calm-day">{{ guide.date_label }}</div>
@@ -74,7 +32,7 @@
 
           <div class="calm-links">
             {% if guide.state != 'idle' %}
-            <a href="#" id="calm-fix">Fix a punch</a>
+            <a href="/me/punches" id="calm-fix">Fix a punch</a>
             {% endif %}
             {% if guide.links %}
               {% for link in guide.links %}{% if link.action == 'leave' %}
@@ -100,85 +58,9 @@
           </div>
         </div>
 
-        <div class="calm-strip">
-          <span><b>This week</b> <span id="calm-week">{{ summary.week_label|default:"" }}</span></span>
-          <span class="spacer"></span>
-          <a href="/me?week={{ today_iso }}" id="calm-week-link">Open the week</a>
-        </div>
-
-        <details class="calm-more" id="calm-week-panel">
-          <summary>Your week</summary>
-          {% include "attendance/_week.html" %}
-        </details>
-
-        <details class="calm-more" id="calm-more">
-          <summary>Days off</summary>
-          <div class="card-body">
-            <form class="leave-form" id="leave-form">
-              <input class="input" type="date" id="leave-day" name="day" min="{{ today_iso }}" required aria-label="Day off">
-              <input class="input" type="text" id="leave-note" name="note" maxlength="200" placeholder="Reason (optional)" aria-label="Reason">
-              <button class="btn" type="submit" id="leave-submit">Request the day</button>
-              <span class="hint" id="leave-msg" role="status"></span>
-            </form>
-            <div class="leave-list" id="leave-list">
-              {% for req in leave_requests %}
-              <div class="leave-item" data-leave="{{ req.id }}">
-                <div class="leave-id">
-                  <div class="n">{{ req.day_label }}</div>
-                  <div class="leave-meta">{% if req.note %}{{ req.note }} <span aria-hidden="true">&middot;</span> {% endif %}asked {{ req.asked }}</div>
-                </div>
-                <div class="spacer"></div>
-                <span class="badge {% if req.status == 'approved' %}badge-ok{% elif req.status == 'rejected' or req.status == 'withdrawn' %}badge-muted{% else %}badge-info{% endif %}"><span class="dot"></span>{{ req.status_label }}</span>
-                {% if req.status == 'pending' %}
-                <div class="leave-actions">
-                  <button class="btn btn-2 btn-sm" type="button" data-edit="{{ req.id }}">Edit</button>
-                  <button class="btn btn-2 btn-sm" type="button" data-cancel="{{ req.id }}">Cancel</button>
-                </div>
-                {% endif %}
-              </div>
-              {% if req.status == 'pending' %}
-              <form class="leave-form leave-edit" id="leave-edit-{{ req.id }}" data-form="{{ req.id }}" hidden>
-                <input class="input" type="date" name="day" value="{{ req.day }}" min="{{ today_iso }}" required aria-label="New day">
-                <input class="input" type="text" name="note" value="{{ req.note }}" maxlength="200" placeholder="Reason (optional)" aria-label="Reason">
-                <button class="btn btn-sm" type="submit">Save</button>
-                <button class="btn btn-2 btn-sm" type="button" data-discard="{{ req.id }}">Keep it</button>
-              </form>
-              {% endif %}
-              {% empty %}
-              <div class="feed-empty">You have not asked for a day off.</div>
-              {% endfor %}
-            </div>
-          </div>
-        </details>
-
-        <details class="calm-more" id="calm-punches">
-          <summary>Today's punches</summary>
-          <div class="punch-list" id="punch-list">
-            {% for punch in punches %}
-            <div class="punch-item{% if punch.voided %} is-void{% endif %}" data-punch="{{ punch.id }}">
-              <div class="punch-time num">{{ punch.time }}</div>
-              <div class="punch-what">
-                <div class="punch-label">{{ punch.label }}{% if punch.voided %} <span class="punch-void">replaced</span>{% endif %}</div>
-                <div class="punch-meta">{% if punch.fix_status == 'pending' %}Asked. The owner has not answered yet.{% else %}{{ punch.meta }}{% endif %}</div>
-              </div>
-              <div class="spacer"></div>
-              {% if punch.fix_status == 'pending' %}
-              <span class="badge badge-warn"><span class="dot"></span>Asked</span>
-              {% elif not punch.voided %}
-              <button class="punch-fix" type="button" data-fix="{{ punch.id }}" data-when="{{ punch.time }}" data-kind="{{ punch.kind }}">Fix</button>
-              {% endif %}
-            </div>
-            {% empty %}
-            <div class="feed-empty">Nothing recorded yet today.</div>
-            {% endfor %}
-          </div>
-        </details>
-
       </div>
-    </div>
-  </div>
-</div>
-
+{% endblock %}
+{% block overlays %}
 {{ guide|json_script:"calm-data" }}
 
 <div class="sheet-overlay" id="guard" hidden>
@@ -217,33 +99,6 @@
     </div>
     <p class="receipt-count" id="receipt-count"></p>
     <p class="receipt-foot">If you walk away before undoing it, press Fix a punch.</p>
-  </div>
-</div>
-
-<div class="sheet-overlay" id="fix-sheet" hidden>
-  <div class="fix-card" role="dialog" aria-modal="true" aria-labelledby="fix-title">
-    <h2 id="fix-title">Fix this punch</h2>
-    <p class="fix-sub" id="fix-sub"></p>
-    <form id="fix-form">
-      {% for value, label in fix_reasons %}
-      <label class="fix-option">
-        <input type="radio" name="reason" value="{{ value }}"{% if forloop.first %} checked{% endif %}>
-        <span class="fix-option-body">
-          <span class="fix-option-title">{{ label }}</span>
-          <span class="fix-option-note">{% if value == 'not_mine' %}I did not check out. Remove this punch and keep my day open.{% elif value == 'wrong_time' %}Recorded at the wrong moment; it should read a different time.{% else %}I was stepping out for a break, not going home.{% endif %}</span>
-        </span>
-      </label>
-      {% endfor %}
-      <label class="field fix-note">
-        <span>Note for the owner (optional)</span>
-        <input class="input" type="text" id="fix-note" maxlength="200" placeholder="I scanned twice by mistake.">
-      </label>
-      <p class="hint" id="fix-msg" role="status"></p>
-      <div class="fix-actions">
-        <button class="btn btn-2" id="fix-cancel" type="button">Cancel</button>
-        <button class="btn" id="fix-send" type="submit">Send to owner</button>
-      </div>
-    </form>
   </div>
 </div>
 

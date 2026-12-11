@@ -1,0 +1,64 @@
+{% extends "attendance/me_base.html" %}
+{% load static %}
+{% block title %}Days off - FaceGate{% endblock %}
+{% block page_title %}Days off{% endblock %}
+{% block content %}
+<div class="col full">
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title">Ask for a day off</div>
+        <div class="card-sub">The owner answers. A day that is approved never counts as absent.</div>
+      </div>
+    </div>
+    <div class="card-body">
+      <form class="leave-form" id="leave-form">
+        <input class="input" type="date" id="leave-day" name="day" min="{{ today_iso }}" required aria-label="Day off">
+        <input class="input" type="text" id="leave-note" name="note" maxlength="200" placeholder="Reason (optional)" aria-label="Reason">
+        <button class="btn" type="submit" id="leave-submit">Request the day</button>
+        <span class="hint" id="leave-msg" role="status"></span>
+      </form>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <div>
+        <div class="card-title">Your requests</div>
+        <div class="card-sub">Newest first. A request you still wait on can be edited or cancelled.</div>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="leave-list" id="leave-list">
+        {% for req in leave_requests %}
+        <div class="leave-item" data-leave="{{ req.id }}">
+          <div class="leave-id">
+            <div class="n">{{ req.day_label }}</div>
+            <div class="leave-meta">{% if req.note %}{{ req.note }} <span aria-hidden="true">&middot;</span> {% endif %}asked {{ req.asked }}</div>
+          </div>
+          <div class="spacer"></div>
+          <span class="badge {% if req.status == 'approved' %}badge-ok{% elif req.status == 'rejected' or req.status == 'withdrawn' %}badge-muted{% else %}badge-info{% endif %}"><span class="dot"></span>{{ req.status_label }}</span>
+          {% if req.status == 'pending' %}
+          <div class="leave-actions">
+            <button class="btn btn-2 btn-sm" type="button" data-edit="{{ req.id }}">Edit</button>
+            <button class="btn btn-2 btn-sm" type="button" data-cancel="{{ req.id }}">Cancel</button>
+          </div>
+          {% endif %}
+        </div>
+        {% if req.status == 'pending' %}
+        <form class="leave-form leave-edit" id="leave-edit-{{ req.id }}" data-form="{{ req.id }}" hidden>
+          <input class="input" type="date" name="day" value="{{ req.day }}" min="{{ today_iso }}" required aria-label="New day">
+          <input class="input" type="text" name="note" value="{{ req.note }}" maxlength="200" placeholder="Reason (optional)" aria-label="Reason">
+          <button class="btn btn-sm" type="submit">Save</button>
+          <button class="btn btn-2 btn-sm" type="button" data-discard="{{ req.id }}">Keep it</button>
+        </form>
+        {% endif %}
+        {% empty %}
+        <div class="feed-empty">You have not asked for a day off.</div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{% static 'js/me.js' %}"></script>{% endblock %}

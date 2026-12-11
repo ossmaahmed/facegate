@@ -1,0 +1,25 @@
+{% extends "attendance/base.html" %}
+{% block body_class %}dash{% endblock %}
+{% block shell %}
+<div class="shell">
+
+  {% include "attendance/_me_sidebar.html" %}
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">{% block page_title %}My attendance{% endblock %}</div>
+      </div>
+      <div class="spacer"></div>
+      <form method="post" action="/logout" class="inline">{% csrf_token %}
+        <button class="btn btn-2" type="submit"><svg viewBox="0 0 24 24"><path d="M15 12H3M7 8l-4 4 4 4"/><path d="M11 4h8a2 2 0 012 2v12a2 2 0 01-2 2h-8"/></svg>Sign out</button>
+      </form>
+    </header>
+
+    <div class="content">
+      {% block content %}{% endblock %}
+    </div>
+  </div>
+</div>
+{% block overlays %}{% endblock %}
+{% endblock %}
