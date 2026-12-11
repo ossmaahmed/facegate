@@ -1,12 +1,20 @@
 {% extends "attendance/base.html" %}
 {% load static %}
 {% block title %}Add employee - FaceGate{% endblock %}
-{% block nav %}
-<a class="nav-link" href="/admin">Dashboard</a>
-<a class="nav-link" href="/kiosk">Kiosk</a>
-{% endblock %}
-{% block content %}
-<div class="panel panel-narrow">
+{% block body_class %}dash{% endblock %}
+{% block shell %}
+<div class="shell">
+  {% include "attendance/_sidebar.html" with active="enroll" %}
+
+  <div class="main">
+    <header class="topbar">
+      <div>
+        <div class="page-title">Add employee</div>
+      </div>
+    </header>
+
+    <div class="content">
+      <div class="panel panel-narrow">
   <h1>Add an employee</h1>
   <p class="subtitle">Add one clear photo of the employee's face. It becomes the face the camera compares against, so they can check in at the kiosk straight away.</p>
 
@@ -58,6 +66,8 @@
     <div class="gen-pass" style="margin-top:10px">
       <span class="mono" id="created-password"></span>
       <button class="btn btn-2 btn-sm" id="created-copy" type="button">Copy password</button>
+    </div>
+      </div>
     </div>
   </div>
 </div>

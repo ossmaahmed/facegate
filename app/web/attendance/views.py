@@ -405,7 +405,7 @@ def api_leave_decide(request, leave_id):
     return JsonResponse({
         "ok": True,
         "status": leave.status,
-        "message": problem or f"{decision}d for {leave.employee.name}.",
+        "message": problem or f"{'approved' if decision == 'approve' else 'rejected'} for {leave.employee.name}.",
     })
 
 
