@@ -2897,6 +2897,25 @@ class CalmPageTests(TestCase):
         self.assertEqual(countdown["seconds_left"], 58 * 60)
         self.assertEqual(countdown["ends_at"], "14:10")
 
+    def test_a_used_break_closes_the_window_on_the_card(self):
+        # One break a day: the window stays on the card, so the card has to say that the
+        # break is spent and why the big button is Check out inside that window.
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 9, 30)
+        self.punch(AttendanceRecord.BREAK_END, 9, 45)
+        freeze_clock(self, at(self.today, 13, 10))
+        guide = services.day_guide(self.employee)
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.CHECK_OUT)
+        self.assertEqual(guide["say"],
+                         "Break used 09:30 - 09:45, so the 13:00 - 14:00 window is closed.")
+
+    def test_a_used_break_says_nothing_outside_the_window(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 9, 30)
+        self.punch(AttendanceRecord.BREAK_END, 9, 45)
+        freeze_clock(self, at(self.today, 11, 0))
+        self.assertEqual(services.day_guide(self.employee)["say"], "")
+
     def test_skipping_the_break_costs_nothing(self):
         self.punch(AttendanceRecord.CHECK_IN, 9, 0)
         self.punch(AttendanceRecord.CHECK_OUT, 17, 0)

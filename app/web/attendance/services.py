@@ -1790,7 +1790,15 @@ def day_guide(employee, day=None):
     elif state["checked_in"]:
         big = {"value": now.strftime("%H:%M"), "label": f"You are checked in. {_duration(facts['net_seconds'])} so far."}
         line = f"Break window {break_label(hours) or 'not set'}"
+        # One break a day: once it is spent the window cannot start anything, so the card
+        # says so in the same words the server would refuse him with. The window chip stays
+        # on screen, so without this line the page advertises a break he cannot take.
         say = ""
+        if state["break_taken"] and in_break_window(now, hours):
+            taken = (f"{_fmt(state['break_start'].recorded_at)} - {_fmt(state['break_end'].recorded_at)}"
+                     if state["break_end"] is not None
+                     else f"at {_fmt(state['break_start'].recorded_at)}")
+            say = f"Break used {taken}, so the {break_label(hours)} window is closed."
     else:
         start_clock = hours.get("shift_start")
         if not start_clock:
