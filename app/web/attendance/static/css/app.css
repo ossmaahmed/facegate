@@ -18,34 +18,35 @@
 /* ---------- tokens ---------- */
 
 :root {
-  --bg: #F6F7F9;
+  --bg: #F5F6FB;
   --surface: #FFFFFF;
-  --surface-2: #F9FAFB;
-  --line: #E6E8EC;
-  --line-2: #F1F3F7;
-  --ink: #0B1220;
-  --ink-2: #3D4757;
-  --ink-3: #6B7686;
-  --ink-4: #98A2B3;
-  --brand: #2B5CE6;
-  --brand-hover: #1E4BD1;
-  --brand-ink: #1B3FA8;
-  --brand-soft: #EDF1FE;
-  --ok: #0E9F6E;
-  --ok-ink: #05694A;
-  --ok-soft: #E7F7F1;
-  --warn: #B7791F;
-  --warn-ink: #8A5A12;
-  --warn-soft: #FDF6E7;
-  --danger: #D92D20;
+  --surface-2: #F4F5FA;
+  --line: #E9EBF3;
+  --line-2: #F1F2F8;
+  --ink: #101223;
+  --ink-2: #4B5063;
+  --ink-3: #868DA3;
+  --ink-4: #A7ADC0;
+  --brand: #5A4BF5;
+  --brand-hover: #4A3BE0;
+  --brand-ink: #3A2FD0;
+  --brand-soft: #EEECFF;
+  --ok: #12A150;
+  --ok-ink: #0A7A3B;
+  --ok-soft: #E7F7EE;
+  --warn: #E9A23B;
+  --warn-ink: #A3681A;
+  --warn-soft: #FDF2E2;
+  --danger: #E5484D;
   --danger-ink: #B42318;
-  --danger-soft: #FEECEA;
-  --r-sm: 8px;
-  --r: 12px;
-  --r-lg: 16px;
-  --shadow-card: 0 1px 2px rgba(16, 24, 40, .05), 0 1px 3px rgba(16, 24, 40, .06);
-  --shadow-pop: 0 12px 32px rgba(16, 24, 40, .14), 0 2px 6px rgba(16, 24, 40, .06);
-  --shadow-lg: 0 30px 80px rgba(2, 6, 23, .45);
+  --danger-soft: #FEECEC;
+  --r-sm: 10px;
+  --r: 14px;
+  --r-lg: 20px;
+  --r-xl: 26px;
+  --shadow-card: 0 18px 40px -30px rgba(24, 26, 64, .38), 0 2px 6px rgba(24, 26, 64, .05);
+  --shadow-pop: 0 26px 60px -34px rgba(24, 26, 64, .48), 0 2px 8px rgba(24, 26, 64, .06);
+  --shadow-lg: 0 30px 80px rgba(12, 12, 40, .45);
   --mono: ui-monospace, SFMono-Regular, 'JetBrains Mono', Menlo, Consolas, monospace;
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
@@ -1409,3 +1410,181 @@ tr.is-searched td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
 .time-24 svg { position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
   width: 15px; height: 15px; stroke: var(--ink-4); fill: none; stroke-width: 1.8;
   stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+
+/* ---------- Direction C: one violet accent, soft depth, rounded everything ----------
+
+   Chosen from what real shift products do on screen: Homebase's white canvas with a
+   single violet accent and tinted status chips, Jibble's pill buttons and rounded tiles,
+   When I Work's primary action as the biggest block on the card. The shapes below are
+   the only thing this section changes; no page's structure, words or behaviour. */
+
+body { background: var(--bg); }
+
+/* The shell floats: a white sidebar card on a pale page, the way the reference apps do. */
+.shell { background: var(--bg); gap: 0; }
+.sidebar {
+  margin: 18px 0 18px 18px;
+  height: calc(100vh - 36px);
+  border: 0;
+  border-radius: var(--r-xl);
+  box-shadow: var(--shadow-card);
+  padding: 20px 14px;
+}
+.sidebar .nav a { border-radius: 999px; padding: 10px 14px; }
+.sidebar .nav a.active { background: var(--brand-soft); color: var(--brand-ink); font-weight: 700; }
+.sidebar-foot { border-top-color: var(--line); }
+.main { background: var(--bg); }
+.topbar {
+  background: transparent;
+  border-bottom: 0;
+  padding: 22px 30px 6px;
+  position: static;
+}
+.page-title { font-size: 24px; font-weight: 700; letter-spacing: -.025em; }
+.content { padding: 8px 30px 30px; }
+
+/* Cards and chips */
+.card { border: 0; border-radius: var(--r-lg); box-shadow: var(--shadow-card); }
+.card-head { padding: 16px 20px 14px; border-bottom-color: var(--line); }
+.card-title { font-size: 14.5px; font-weight: 700; }
+.card-body { padding: 18px 20px; }
+.badge { border: 0; height: 24px; padding: 0 10px; font-weight: 600; }
+.badge-muted, .badge-out { background: #F3F4F9; color: var(--ink-3); }
+
+/* Buttons: pills, with the primary carrying a soft violet shadow. */
+.btn {
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 600;
+  box-shadow: 0 12px 24px -14px rgba(90, 75, 245, .95);
+}
+.btn-2, .btn-subtle, .btn-ghost, .btn-danger { box-shadow: none; }
+.btn-2, .btn-subtle { border-color: var(--line); border-radius: 999px; }
+.btn-sm, .btn-xs { border-radius: 999px; }
+.input, .select, select.input, input.input, textarea.input { border-radius: 12px; }
+.icon-btn { border-radius: 12px; }
+.punch-fix { border-radius: 999px; }
+
+/* Tables: quieter heads, roomier rows. */
+.table th {
+  font-size: 11px;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  font-weight: 600;
+  background: transparent;
+  border-bottom: 1px solid var(--line);
+}
+.table td { padding: 14px 16px; border-bottom-color: var(--line); }
+.table tbody tr:hover td { background: #FAFAFE; }
+.table-foot { border-top-color: var(--line); }
+
+/* The employee card. */
+.calm { padding: 10px 24px 40px; }
+.calm-card {
+  border: 0;
+  border-radius: 30px;
+  box-shadow: var(--shadow-pop);
+  padding: 34px 44px 30px;
+  margin-top: 10px;
+}
+.calm-day { font-size: 13px; color: var(--ink-3); }
+.calm-clock { font-size: 150px; font-weight: 500; letter-spacing: -.05em; }
+.calm-clock.small { font-size: 104px; }
+.calm-under { font-size: 16px; color: var(--ink-2); }
+.calm-say { font-size: 15px; color: var(--ink-2); }
+.calm-primary {
+  height: 72px;
+  border-radius: 999px;
+  font-size: 18.5px;
+  font-weight: 700;
+  box-shadow: 0 20px 36px -20px rgba(90, 75, 245, .95);
+}
+.calm-links { margin-top: 22px; }
+.calm-links a { color: var(--ink-3); }
+.reminder {
+  border: 0;
+  border-radius: 999px;
+  background: var(--brand-soft);
+  color: var(--brand-ink);
+  font-weight: 600;
+  padding: 9px 16px;
+}
+.reminder .hint { color: var(--brand-ink); opacity: .8; }
+.calm-facts { margin-top: 26px; padding-top: 0; border-top: 0; gap: 8px; justify-content: center; }
+.calm-facts span {
+  border-radius: 999px;
+  background: var(--surface-2);
+  padding: 9px 15px;
+  font-size: 13px;
+  color: var(--ink-3);
+}
+.calm-facts b { color: var(--ink); font-weight: 700; }
+.banner-line { border-radius: 999px; border: 0; background: var(--ok-soft); color: var(--ok-ink); }
+.banner-line.warn { background: var(--warn-soft); color: var(--warn-ink); }
+.count-bar { border-radius: 999px; background: var(--surface-2); }
+.count-bar span { border-radius: 999px; background: var(--brand); }
+.calm-camera { border-top-color: var(--line); }
+
+/* The week grid: rounded tiles on a pale page. */
+.week { gap: 10px; }
+.week .day {
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 10px 24px -22px rgba(24, 26, 64, .5);
+}
+.week .day.is-today { border-color: var(--brand); box-shadow: 0 0 0 1px var(--brand); }
+.week .day.is-picked { background: var(--brand-soft); border-color: var(--brand); }
+.week-pill { border-radius: 999px; }
+.week-nav .icon-btn { border-radius: 12px; }
+
+/* Sheets and the small dialogs. */
+.guard-card, .receipt-card, .fix-card { border-radius: var(--r-xl); border: 0; box-shadow: var(--shadow-lg); }
+.fix-option { border-radius: 16px; }
+.fix-option:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+
+/* The owner dashboard's stat cards. */
+.stat { border-radius: var(--r-lg); }
+.stat-value { font-size: 30px; font-weight: 700; letter-spacing: -.03em; }
+
+/* Focus rings, once, in the accent. */
+:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 8px; }
+
+/* The people list on the dashboard: four action icons in a 300px card used to squeeze
+   the name to "Sara …". The name gets the whole row now and the icons take the line
+   under it, so no name is ever truncated to make room for a button. */
+.person { grid-template-columns: auto minmax(0, 1fr); row-gap: 6px; padding: 11px 16px; }
+.person .n, .person .u { white-space: normal; overflow: visible; text-overflow: clip; }
+.person .row-actions { grid-column: 1 / -1; justify-content: flex-end; margin-top: 2px; }
+.person .row-actions .icon-btn { width: 30px; height: 30px; border-radius: 999px; }
+
+/* The fix link on a punch reads as a small chip, not as a stray word. */
+.punch-fix {
+  height: 28px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.punch-fix:hover { background: var(--surface-2); color: var(--ink); }
+
+/* A long employee name used to push the log table wider than its card and push the
+   Net hours and Overtime columns off the edge. The name column is capped and wraps
+   instead, so all seven columns stay on the card. */
+.table .who { align-items: flex-start; gap: 8px; }
+.table .who-name { min-width: 130px; max-width: 210px; white-space: normal; overflow-wrap: break-word; line-height: 1.25; }
+.table .who .avatar { margin-top: 1px; }
+
+/* The two quiet links under the big button are actions, not captions. */
+.calm-links a, .calm-links button { color: var(--ink-2); }
+
+/* Seven columns have to fit the log card without a horizontal scrollbar. Tighter
+   side padding buys the room; the name keeps a floor so it never collapses. */
+.table th, .table td { padding-left: 10px; padding-right: 10px; }
+.table .who-name { min-width: 110px; max-width: 190px; }
