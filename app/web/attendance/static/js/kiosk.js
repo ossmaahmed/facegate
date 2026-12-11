@@ -43,7 +43,13 @@
       stopBtn.hidden = !on;
       scanBtn.hidden = !on;
       chip.hidden = !on;
-      if (!on) {
+      if (state === 'error') {
+        // A camera that would not start is not a camera that was switched off: keep the
+        // reason on screen and leave Start camera as the way to try again.
+        clearPanel();
+        scanner.setStatus('Camera unavailable', 'error');
+        hintEl.textContent = 'The camera did not start. Check that it is connected and that the browser is allowed to use it, then press Start camera again.';
+      } else if (!on) {
         clearPanel();
         scanner.setStatus('Camera off', 'idle');
         hintEl.textContent = reason === 'idle'
@@ -60,8 +66,15 @@
   /* The frame follows the camera's own shape, so the picture is never stretched or
      cropped and the guide oval stays centred on the face. */
   function syncFrameAspect() {
-    if (!frameEl || !videoEl.videoWidth || !videoEl.videoHeight) return;
+    if (!frameEl) return;
+    if (!videoEl.videoWidth || !videoEl.videoHeight) {
+      frameEl.classList.remove('has-feed');
+      return;
+    }
     frameEl.style.aspectRatio = videoEl.videoWidth + ' / ' + videoEl.videoHeight;
+    // With a picture in it the frame takes the camera's own shape, which can be shorter
+    // than the panel beside it; centre it instead of leaving the slack under the picture.
+    frameEl.classList.add('has-feed');
   }
 
   videoEl.addEventListener('loadedmetadata', syncFrameAspect);
