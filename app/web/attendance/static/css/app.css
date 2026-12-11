@@ -698,7 +698,7 @@ body.kiosk {
   position: absolute; right: 16px; bottom: 16px; z-index: 2;
   font-size: 12px; color: #9DB0CF; font-variant-numeric: tabular-nums;
 }
-.kiosk-cam .camera-status { left: 16px; bottom: 16px; }
+.kiosk-cam .camera-status { left: 16px; bottom: 16px; transform: none; }
 .kiosk-cam .face-guide { inset: 8%; }
 
 .kiosk-panel {
@@ -1198,8 +1198,8 @@ tr.is-searched td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
 }
 .kiosk-tag .dot { background: #6EE7B7; box-shadow: 0 0 0 4px rgba(110, 231, 183, .16); }
 .kiosk-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
-.kiosk-cam { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 9px; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .1); color: #B9C6DC; font-size: 12px; white-space: nowrap; }
-.kiosk-cam .dot { background: #6EE7B7; box-shadow: 0 0 0 3px rgba(110, 231, 183, .15); }
+.kiosk-cam-state { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; border-radius: 9px; background: rgba(255, 255, 255, .05); border: 1px solid rgba(255, 255, 255, .1); color: #B9C6DC; font-size: 12px; white-space: nowrap; }
+.kiosk-cam-state .dot { background: #6EE7B7; box-shadow: 0 0 0 3px rgba(110, 231, 183, .15); }
 .kiosk-ghost { display: inline-flex; align-items: center; gap: 7px; height: 40px; padding: 0 14px; border-radius: 10px; background: transparent; border: 1px solid rgba(255, 255, 255, .14); color: #C7D2E6; font-size: 13px; font-weight: 550; white-space: nowrap; cursor: pointer; font-family: inherit; }
 .kiosk-ghost:hover { background: rgba(255, 255, 255, .08); }
 .kiosk-ghost svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
