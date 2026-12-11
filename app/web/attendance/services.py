@@ -1814,10 +1814,13 @@ def day_guide(employee, day=None):
         # says so in the same words the server would refuse him with. The window chip stays
         # on screen, so without this line the page advertises a break he cannot take.
         say = ""
-        if state["break_taken"] and in_break_window(now, hours):
-            taken = (f"{_fmt(state['break_start'].recorded_at)} - {_fmt(state['break_end'].recorded_at)}"
-                     if state["break_end"] is not None
-                     else f"at {_fmt(state['break_start'].recorded_at)}")
+        if state["break_taken"] and state["break_end"] is None:
+            # Started and never ended: the hours count in full because there is no length
+            # to take off, so the card has to say why instead of staying silent.
+            say = (f"Your break started at {_fmt(state['break_start'].recorded_at)} and was "
+                   "never ended, so it is not counted in your hours.")
+        elif state["break_taken"] and in_break_window(now, hours):
+            taken = f"{_fmt(state['break_start'].recorded_at)} - {_fmt(state['break_end'].recorded_at)}"
             say = f"Break used {taken}, so the {break_label(hours)} window is closed."
     else:
         start_clock = hours.get("shift_start")
@@ -1846,9 +1849,13 @@ def day_guide(employee, day=None):
         facts_row.append({"k": "Break window", "v": break_label(hours)})
     if state["check_in"]:
         facts_row.append({"k": "In", "v": _fmt(state["check_in"].recorded_at)})
-    if state["break_start"] and state["break_end"]:
+    if state["break_start"]:
+        # A break that was started and never ended still happened: the chip says so, and
+        # the end reads "now" because there is no end on the record.
+        break_end_text = (_fmt(state["break_end"].recorded_at) if state["break_end"] is not None
+                          else "now")
         facts_row.append({"k": "Break",
-                          "v": f"{_fmt(state['break_start'].recorded_at)} - {_fmt(state['break_end'].recorded_at)}"})
+                          "v": f"{_fmt(state['break_start'].recorded_at)} - {break_end_text}"})
     if state["check_out"]:
         facts_row.append({"k": "Out", "v": _fmt(state["check_out"].recorded_at)})
 

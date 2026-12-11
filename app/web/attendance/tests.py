@@ -2920,6 +2920,28 @@ class CalmPageTests(TestCase):
         self.assertEqual(guide["big"]["label"], "your 60-minute break is finished")
         self.assertEqual(guide["countdown"]["seconds_left"], 0)
 
+    def test_a_break_started_and_never_ended_says_so_and_shows_in_the_facts(self):
+        # The break has a start and no end, and a later check-in, so the card is in its
+        # plain checked-in state. The hours count in full because there is no length to
+        # take off, so the card has to say why instead of staying silent.
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        # The later check-in is written straight in: the punch rules refuse a second one,
+        # and this is the shape a repaired day has (the same shape the owner sees).
+        AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.CHECK_IN,
+            recorded_at=at(self.today, 13, 20), score=0.8,
+        )
+        freeze_clock(self, at(self.today, 14, 15))
+        guide = services.day_guide(self.employee)
+        self.assertEqual(
+            guide["say"],
+            "Your break started at 13:10 and was never ended, so it is not counted in your hours.",
+        )
+        facts = {row["k"]: row["v"] for row in guide["facts"]}
+        self.assertEqual(facts.get("Break"), "13:10 - now")
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.CHECK_OUT)
+
     def test_a_used_break_closes_the_window_on_the_card(self):
         # One break a day: the window stays on the card, so the card has to say that the
         # break is spent and why the big button is Check out inside that window.
