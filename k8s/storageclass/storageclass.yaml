@@ -1,0 +1,15 @@
+# Database storage for the EKS cluster, using the aws-ebs-csi-driver add-on that
+# terraform/ installs. Retain means deleting the PVC does NOT delete the EBS volume:
+# a mistaken `kubectl delete` cannot erase the attendance data, and the volume keeps
+# costing money until you delete it yourself.
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: facegate-db
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+reclaimPolicy: Retain
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true

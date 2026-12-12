@@ -1,0 +1,72 @@
+# InsightFace on CPU. One replica: the Prometheus counters live in process memory,
+# and the image is ~3 GB, so a second copy costs a lot for little.
+# The image line is the only place this image is named; the tag is face-service-<version>.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: face-service
+  namespace: facegate
+  labels: {app: face-service}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: face-service}
+  template:
+    metadata:
+      labels: {app: face-service}
+    spec:
+      containers:
+        - name: face-service
+          image: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/facegate:face-service-1.0
+          ports:
+            - containerPort: 8001
+          env:
+            - name: POSTGRES_HOST
+              value: postgres
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_DB
+              value: facegate
+            - name: POSTGRES_USER
+              value: facegate
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: facegate-secrets, key: POSTGRES_PASSWORD}
+            - name: MATCH_THRESHOLD
+              value: "0.45"
+            - name: TURN_THRESHOLD
+              value: "0.5"
+            - name: LIVENESS
+              value: "off"
+            - name: FACE_BACKEND
+              value: insightface
+          # /health answers 503 until buffalo_l is loaded. The startup probe gives it
+          # ten minutes, the same generous grace compose allows, and readiness only
+          # passes once the model is really ready.
+          startupProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=4).status == 200 else 1)
+            periodSeconds: 10
+            failureThreshold: 60
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/health', timeout=4).status == 200 else 1)
+            periodSeconds: 15
+          livenessProbe:
+            tcpSocket: {port: 8001}
+            periodSeconds: 30
+          # The model plus onnxruntime needs real memory: compose caps it at 2 GB and
+          # this keeps the same ceiling. requests is kept low so it can be scheduled on
+          # a 2 GB worker at all, but see the report: t3.small workers are tight for it.
+          resources:
+            requests: {cpu: 250m, memory: 1Gi}
+            limits: {memory: 2Gi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}

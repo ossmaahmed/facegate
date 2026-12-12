@@ -1,0 +1,24 @@
+# gateway: the only pod the outside world may reach, and it may reach only web.
+# Ingress comes from the load balancer, which is not a pod: with the ALB controller
+# and target-type ip the traffic arrives from the ALB's addresses inside the VPC, so
+# the rule is the VPC CIDR (10.0.0.0/16 is the default in terraform/variables.tf;
+# change it if your terraform.tfvars uses another one).
+# If you switch to an in-cluster ingress controller instead, replace the ipBlock with
+# a namespaceSelector for that controller's namespace.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway
+  namespace: facegate
+spec:
+  podSelector: {matchLabels: {app: gateway}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - ipBlock:
+            cidr: 10.0.0.0/16
+      ports:
+        - {protocol: TCP, port: 80}
+  egress:
+    - to: [{podSelector: {matchLabels: {app: web}}}]
+      ports: [{protocol: TCP, port: 8000}]

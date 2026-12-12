@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: face-service
+  namespace: facegate
+  labels: {app: face-service}
+spec:
+  selector: {app: face-service}
+  ports:
+    - name: http
+      port: 8001
+      targetPort: 8001
