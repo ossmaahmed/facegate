@@ -1,8 +1,12 @@
 # One PostgreSQL 16, same as compose. The data volume comes from the facegate-db
 # StorageClass in storageclass/ and survives the pod. One replica: no failover,
 # no automatic backups.
-# The password is read from the Secret facegate-secrets, which you create yourself;
-# it is not in this file.
+# The volume is declared here, in volumeClaimTemplates, and not as a separate PVC
+# file: a StatefulSet's claim template is what gives each replica its own volume with
+# the stable name data-postgres-0, and a standalone PVC applied alongside it would
+# leave the StatefulSet still asking for its own. One owner, one place.
+# Config comes from postgres-config, the password from the shared Secret
+# db-credentials; nothing is inline in this file.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
@@ -25,18 +29,12 @@ spec:
           image: postgres:16-alpine
           ports:
             - containerPort: 5432
+          envFrom:
+            - configMapRef: {name: postgres-config}
           env:
-            # A subdirectory keeps initdb out of the volume root, where a fresh
-            # volume's lost+found makes it refuse to start.
-            - name: PGDATA
-              value: /var/lib/postgresql/data/pgdata
-            - name: POSTGRES_DB
-              value: facegate
-            - name: POSTGRES_USER
-              value: facegate
             - name: POSTGRES_PASSWORD
               valueFrom:
-                secretKeyRef: {name: facegate-secrets, key: POSTGRES_PASSWORD}
+                secretKeyRef: {name: db-credentials, key: POSTGRES_PASSWORD}
           # exec, not TCP: the probe runs inside the container, so it needs no
           # network permission from the NetworkPolicies.
           readinessProbe:

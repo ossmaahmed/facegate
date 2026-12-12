@@ -8,6 +8,10 @@
 **/*Secret*.yaml
 **/*Secret*.yml
 **/*Secret*.json
+
+# Kubernetes Secret manifests under k8s/ are placeholders committed on purpose.
+# Every value in them is change-me, never a real credential.
+!k8s/*/secret.yaml
 *.pem
 *.key
 *.ppk
