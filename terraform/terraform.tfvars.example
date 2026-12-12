@@ -1,0 +1,32 @@
+# Copy this file to terraform.tfvars and replace the placeholder values.
+# terraform.tfvars is gitignored, so real addresses never reach the repository.
+
+# AWS region for every resource in this configuration.
+aws_region = "us-east-1"
+
+# Two Availability Zones, one for each public/private subnet pair.
+availability_zones = ["us-east-1a", "us-east-1b"]
+
+# CIDR blocks for the two public subnets. Jenkins runs in the first one.
+public_subnet_cidrs = ["10.0.1.0/24", "10.0.2.0/24"]
+
+# CIDR blocks for the two private subnets. EKS worker nodes run here.
+private_subnet_cidrs = ["10.0.11.0/24", "10.0.12.0/24"]
+
+# The only door to Jenkins on ports 8080 and 22. Use your own address as a
+# /32, for example "198.51.100.7/32". Never use "0.0.0.0/0" here.
+jenkins_admin_cidr = "203.0.113.10/32"
+
+# Addresses allowed to reach the public EKS API endpoint, which is what
+# kubectl uses. Kept separate from jenkins_admin_cidr on purpose: opening
+# Jenkins must not open the Kubernetes API, and the other way round.
+eks_public_access_cidrs = ["203.0.113.10/32"]
+
+# Optional: an existing EC2 key pair name. Leave as null to skip SSH entirely
+# and administer the instance through Systems Manager Session Manager.
+jenkins_key_name = null
+
+# Optional overrides, shown with their defaults.
+# jenkins_instance_type = "t3.small"
+# kubernetes_version    = "1.37"
+# ecr_repository_name   = "app"

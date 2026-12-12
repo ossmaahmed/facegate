@@ -7,7 +7,7 @@ module "network" {
   availability_zones   = var.availability_zones
   public_subnet_cidrs  = var.public_subnet_cidrs
   private_subnet_cidrs = var.private_subnet_cidrs
-  jenkins_access_cidr  = var.jenkins_access_cidr
+  jenkins_access_cidr  = var.jenkins_admin_cidr
   cluster_name         = var.cluster_name
 }
 
@@ -19,7 +19,7 @@ module "jenkins" {
   subnet_id           = module.network.public_subnet_ids[0]
   instance_type       = var.jenkins_instance_type
   key_name            = var.jenkins_key_name
-  access_cidr         = var.jenkins_access_cidr
+  access_cidr         = var.jenkins_admin_cidr
   associate_public_ip = true
 }
 
@@ -31,7 +31,7 @@ module "eks" {
   cluster_name        = var.cluster_name
   kubernetes_version  = var.kubernetes_version
   subnet_ids          = module.network.private_subnet_ids
-  public_access_cidrs = [var.jenkins_access_cidr]
+  public_access_cidrs = var.eks_public_access_cidrs
   node_instance_type  = var.eks_node_instance_type
   desired_node_count  = 3
   min_node_count      = 2
