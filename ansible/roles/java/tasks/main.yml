@@ -1,0 +1,7 @@
+---
+# Jenkins refuses to run without a JDK. Amazon Linux 2023 ships Java 21 as
+# Corretto; the package is what the Jenkins install docs use on this AMI.
+- name: Install OpenJDK 21
+  ansible.builtin.dnf:
+    name: java-21-amazon-corretto
+    state: present

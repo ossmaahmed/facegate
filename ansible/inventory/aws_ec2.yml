@@ -1,0 +1,20 @@
+---
+# Dynamic inventory for the EC2 instance that terraform/models/server creates.
+# Terraform tags it AnsibleGroup=jenkins, so nothing else in the account is picked up.
+plugin: amazon.aws.aws_ec2
+
+# Keep this in sync with aws_region in terraform/terraform.tfvars.
+regions:
+  - us-east-1
+
+filters:
+  tag:AnsibleGroup: jenkins
+  instance-state-name: running
+
+# Host names come from the Name tag; Ansible connects over the public IP.
+hostnames:
+  - tag:Name
+
+compose:
+  ansible_host: public_ip_address
+  ansible_user: ec2-user

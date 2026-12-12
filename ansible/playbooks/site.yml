@@ -1,0 +1,8 @@
+---
+- name: Install Jenkins and its requirements on the Terraform instance
+  hosts: all
+  become: true
+  roles:
+    - java
+    - git
+    - jenkins

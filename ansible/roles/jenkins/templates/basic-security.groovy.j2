@@ -1,0 +1,17 @@
+import hudson.security.FullControlOnceLoggedInAuthorizationStrategy
+import hudson.security.HudsonPrivateSecurityRealm
+import jenkins.model.Jenkins
+
+// Runs once, at the first start of a fresh install: creates the admin account
+// and turns the setup wizard off. On an already configured instance it does
+// nothing, so a restart never overwrites an existing realm.
+def instance = Jenkins.get()
+if (!(instance.getSecurityRealm() instanceof HudsonPrivateSecurityRealm)) {
+  def realm = new HudsonPrivateSecurityRealm(false)
+  realm.createAccount('{{ jenkins_admin_username }}', '{{ jenkins_admin_password | replace('\\', '\\\\') | replace("'", "\\'") }}')
+  instance.setSecurityRealm(realm)
+  def strategy = new FullControlOnceLoggedInAuthorizationStrategy()
+  strategy.setAllowAnonymousRead(false)
+  instance.setAuthorizationStrategy(strategy)
+  instance.save()
+}

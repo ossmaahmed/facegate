@@ -1,0 +1,13 @@
+---
+# The admin account Jenkins is created with. The password has no default on
+# purpose: pass it at run time, for example with -e jenkins_admin_password='...'.
+jenkins_admin_username: admin
+jenkins_admin_password: ""
+
+jenkins_plugins:
+  - git
+  - workflow-aggregator
+
+jenkins_http_port: 8080
+jenkins_repo_key_url: https://pkg.jenkins.io/rpm-stable/jenkins.io-2026.key
+jenkins_repo_url: https://pkg.jenkins.io/rpm-stable/jenkins.repo
