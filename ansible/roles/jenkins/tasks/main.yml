@@ -1,0 +1,97 @@
+---
+- name: Check that the admin password was supplied
+  ansible.builtin.assert:
+    that:
+      - jenkins_admin_password | length > 0
+    fail_msg: >-
+      jenkins_admin_password is empty. Pass it when you run the playbook,
+      for example: -e jenkins_admin_password='your-password'.
+    quiet: true
+  no_log: true
+
+- name: Import the Jenkins repository key
+  ansible.builtin.rpm_key:
+    key: "{{ jenkins_repo_key_url }}"
+    state: present
+
+- name: Add the Jenkins repository
+  ansible.builtin.get_url:
+    url: "{{ jenkins_repo_url }}"
+    dest: /etc/yum.repos.d/jenkins.repo
+    owner: root
+    group: root
+    mode: "0644"
+
+# fontconfig is a dependency the Jenkins package expects on RPM systems.
+- name: Install Jenkins
+  ansible.builtin.dnf:
+    name:
+      - fontconfig
+      - jenkins
+    state: present
+
+- name: Check which of the required plugins are already installed
+  ansible.builtin.stat:
+    path: "/var/lib/jenkins/plugins/{{ item }}.jpi"
+  loop: "{{ jenkins_plugins }}"
+  register: jenkins_plugin_files
+
+# jenkins-plugin-cli ships with the Jenkins package and pulls each plugin plus
+# its dependencies from the update center, as the jenkins user so the files
+# land owned by it.
+- name: Install the required plugins
+  ansible.builtin.command:
+    cmd: >-
+      /usr/bin/jenkins-plugin-cli
+      --plugin-dir /var/lib/jenkins/plugins
+      --plugins {{ jenkins_plugins | join(' ') }}
+  become: true
+  become_user: jenkins
+  when: jenkins_plugin_files.results | rejectattr('stat.exists') | list | length > 0
+  changed_when: true
+
+# config.xml only exists once Jenkins has started; before that the install is
+# fresh and the admin account still has to be created.
+- name: Read the Jenkins security configuration
+  ansible.builtin.slurp:
+    src: /var/lib/jenkins/config.xml
+  register: jenkins_config
+  failed_when: false
+
+- name: Create the admin account on a fresh install
+  when: jenkins_config.content is not defined or 'HudsonPrivateSecurityRealm' not in (jenkins_config.content | b64decode)
+  block:
+    - name: Place the script that creates the admin account
+      ansible.builtin.template:
+        src: basic-security.groovy.j2
+        dest: /var/lib/jenkins/init.groovy.d/basic-security.groovy
+        owner: jenkins
+        group: jenkins
+        mode: "0600"
+      no_log: true
+
+    - name: Start Jenkins so the script runs
+      ansible.builtin.systemd:
+        name: jenkins
+        enabled: true
+        state: restarted
+
+    - name: Wait until the login page answers
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ jenkins_http_port }}/login"
+        status_code: 200
+      register: jenkins_login
+      until: jenkins_login.status == 200
+      retries: 30
+      delay: 5
+
+    - name: Remove the script now that the admin account exists
+      ansible.builtin.file:
+        path: /var/lib/jenkins/init.groovy.d/basic-security.groovy
+        state: absent
+
+- name: Enable and start Jenkins
+  ansible.builtin.systemd:
+    name: jenkins
+    enabled: true
+    state: started

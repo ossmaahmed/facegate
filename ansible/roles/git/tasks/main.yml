@@ -1,0 +1,13 @@
+---
+- name: Install git
+  ansible.builtin.dnf:
+    name: git
+    state: present
+
+# System-wide, so every user on the box (the jenkins user included) gets it
+# without a per-user step.
+- name: Set the default branch name for new repositories
+  community.general.git_config:
+    name: init.defaultBranch
+    value: main
+    scope: system
