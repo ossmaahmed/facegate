@@ -148,6 +148,14 @@
 - name: Create the admin account on a fresh install
   when: jenkins_config.content is not defined or 'HudsonPrivateSecurityRealm' not in (jenkins_config.content | b64decode)
   block:
+    - name: Create the directory Jenkins reads its init scripts from
+      ansible.builtin.file:
+        path: /var/lib/jenkins/init.groovy.d
+        state: directory
+        owner: jenkins
+        group: jenkins
+        mode: "0755"
+
     - name: Place the script that creates the admin account
       ansible.builtin.template:
         src: basic-security.groovy.j2
