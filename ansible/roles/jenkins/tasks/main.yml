@@ -30,22 +30,78 @@
       - jenkins
     state: present
 
+# The java binary is not in the same place on every image: Amazon Linux 2023
+# puts it under /usr/lib/jvm and does not always link /usr/bin/java. Prefer what
+# is on the PATH, then java-21-amazon-corretto, then any Corretto, then any JVM.
+- name: Resolve the java binary
+  ansible.builtin.shell:
+    cmd: |
+      if command -v java >/dev/null 2>&1; then
+        command -v java
+        exit 0
+      fi
+      for candidate in /usr/lib/jvm/java-21-amazon-corretto*/bin/java \
+                       /usr/lib/jvm/*amazon-corretto*/bin/java \
+                       /usr/lib/jvm/*/bin/java; do
+        if [ -x "$candidate" ]; then
+          echo "$candidate"
+          exit 0
+        fi
+      done
+      exit 1
+    executable: /bin/sh
+  register: jenkins_java_lookup
+  changed_when: false
+  failed_when: false
+
+- name: Check that the resolved java actually runs
+  ansible.builtin.command:
+    cmd: "{{ jenkins_java_lookup.stdout | trim }} -version"
+  register: jenkins_java_version
+  changed_when: false
+  failed_when: false
+  when: jenkins_java_lookup.rc == 0
+
+- name: Look for the Jenkins war file
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ jenkins_war_path }}"
+    - /usr/share/java/jenkins.war
+    - /usr/share/jenkins/jenkins.war
+  register: jenkins_war_candidates
+
+- name: Pick the war file that exists
+  ansible.builtin.set_fact:
+    jenkins_war_resolved: >-
+      {{ jenkins_war_candidates.results | selectattr('stat.exists') | map(attribute='item') | list | first | default('') }}
+
+- name: Fail when java is missing
+  ansible.builtin.assert:
+    that:
+      - jenkins_java_lookup.rc == 0
+      - jenkins_java_version.rc | default(1) == 0
+    fail_msg: >-
+      No working java found, so the java role did not install it. Looked on the
+      PATH with "command -v java", then under /usr/lib/jvm for
+      java-21-amazon-corretto, then any java-*-amazon-corretto, then any java.
+    quiet: true
+
+- name: Fail when the Jenkins war is missing
+  ansible.builtin.assert:
+    that:
+      - jenkins_war_resolved | length > 0
+    fail_msg: >-
+      No jenkins.war found. Looked in
+      {{ jenkins_war_candidates.results | map(attribute='item') | join(', ') }},
+      so the jenkins package did not install correctly.
+    quiet: true
+
 - name: Check which of the required plugins are already installed
   ansible.builtin.stat:
     path: "/var/lib/jenkins/plugins/{{ item }}.jpi"
   loop: "{{ jenkins_plugins }}"
   register: jenkins_plugin_files
-
-- name: Check that java and the Jenkins war are present
-  ansible.builtin.assert:
-    that:
-      - "'/usr/bin/java' is file"
-      - jenkins_war_path is file
-    fail_msg: >-
-      Installing plugins needs java and {{ jenkins_war_path }}.
-      Both come from the java role and the jenkins package above, so if one is
-      missing the install did not finish.
-    quiet: true
 
 - name: Create the directory for the plugin manager
   ansible.builtin.file:
@@ -72,8 +128,8 @@
 - name: Install the required plugins
   ansible.builtin.command:
     cmd: >-
-      java -jar {{ jenkins_plugin_manager_jar }}
-      --war {{ jenkins_war_path }}
+      {{ jenkins_java_lookup.stdout | trim }} -jar {{ jenkins_plugin_manager_jar }}
+      --war {{ jenkins_war_resolved }}
       --plugin-download-directory /var/lib/jenkins/plugins
       --plugins {{ jenkins_plugins | join(' ') }}
   become: true
