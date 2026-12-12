@@ -1,6 +1,7 @@
 # The only public entry. Everything else is reachable only from here or from web.
-# The image line is the only place this image is named; the registry is the
-# ecr_repository_url output of terraform/, and the tag is gateway-<version>.
+# The image line is the only place this image is named. REPOSITORY_URL is a
+# placeholder: replace it with `terraform output -raw ecr_repository_url`, the one
+# ECR repository all three images are pushed to. The tag is <service>-<version>.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -17,7 +18,7 @@ spec:
     spec:
       containers:
         - name: gateway
-          image: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/facegate:gateway-1.0
+          image: REPOSITORY_URL:gateway-1.0
           ports:
             - containerPort: 80
           # wget against loopback, the same check compose runs, so the probe needs

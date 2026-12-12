@@ -2,7 +2,9 @@
 # `manage.py migrate`, and two pods migrating at once can collide. Sessions are
 # signed cookies and the employee photos are rows in Postgres, so there is no
 # volume to share; scaling out means moving the migration to a Job first.
-# The image line is the only place this image is named; the tag is web-<version>.
+# The image line is the only place this image is named. REPOSITORY_URL is a
+# placeholder: replace it with `terraform output -raw ecr_repository_url`. The tag
+# is <service>-<version>.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,7 +21,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/facegate:web-1.0
+          image: REPOSITORY_URL:web-1.0
           ports:
             - containerPort: 8000
           env:
