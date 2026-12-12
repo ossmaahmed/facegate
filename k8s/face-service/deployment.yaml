@@ -3,6 +3,9 @@
 # The image line is the only place this image is named. REPOSITORY_URL is a
 # placeholder: replace it with `terraform output -raw ecr_repository_url`. The tag
 # is <service>-<version>.
+# Values come from face-service-config. Its only credential is the database password,
+# which is the same one web and postgres use, so it reads the shared db-credentials
+# Secret in postgres/ instead of keeping a second copy.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -22,26 +25,12 @@ spec:
           image: REPOSITORY_URL:face-service-1.0
           ports:
             - containerPort: 8001
+          envFrom:
+            - configMapRef: {name: face-service-config}
           env:
-            - name: POSTGRES_HOST
-              value: postgres
-            - name: POSTGRES_PORT
-              value: "5432"
-            - name: POSTGRES_DB
-              value: facegate
-            - name: POSTGRES_USER
-              value: facegate
             - name: POSTGRES_PASSWORD
               valueFrom:
-                secretKeyRef: {name: facegate-secrets, key: POSTGRES_PASSWORD}
-            - name: MATCH_THRESHOLD
-              value: "0.45"
-            - name: TURN_THRESHOLD
-              value: "0.5"
-            - name: LIVENESS
-              value: "off"
-            - name: FACE_BACKEND
-              value: insightface
+                secretKeyRef: {name: db-credentials, key: POSTGRES_PASSWORD}
           # /health answers 503 until buffalo_l is loaded. The startup probe gives it
           # ten minutes, the same generous grace compose allows, and readiness only
           # passes once the model is really ready.

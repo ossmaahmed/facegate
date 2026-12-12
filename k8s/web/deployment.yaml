@@ -5,6 +5,8 @@
 # The image line is the only place this image is named. REPOSITORY_URL is a
 # placeholder: replace it with `terraform output -raw ecr_repository_url`. The tag
 # is <service>-<version>.
+# Every value comes from web-config and web-secrets, except the database password,
+# which comes from the shared db-credentials Secret in postgres/.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -24,53 +26,18 @@ spec:
           image: REPOSITORY_URL:web-1.0
           ports:
             - containerPort: 8000
+          envFrom:
+            - configMapRef: {name: web-config}
           env:
-            # ALLOWED_HOSTS=* is the compose default and is safe here: the only way in
-            # is the Ingress, and Django's own CSRF check still compares the browser's
-            # Origin against the Host it sees.
-            - name: DJANGO_DEBUG
-              value: "false"
-            - name: ALLOWED_HOSTS
-              value: "*"
-            - name: TIME_ZONE
-              value: Africa/Cairo
-            - name: FACE_SERVICE_URL
-              value: http://face-service:8001
-            - name: POSTGRES_HOST
-              value: postgres
-            - name: POSTGRES_PORT
-              value: "5432"
-            - name: POSTGRES_DB
-              value: facegate
-            - name: POSTGRES_USER
-              value: facegate
-            - name: POSTGRES_PASSWORD
-              valueFrom:
-                secretKeyRef: {name: facegate-secrets, key: POSTGRES_PASSWORD}
             - name: DJANGO_SECRET_KEY
               valueFrom:
-                secretKeyRef: {name: facegate-secrets, key: DJANGO_SECRET_KEY}
-            - name: ADMIN_USERNAME
-              value: admin
+                secretKeyRef: {name: web-secrets, key: DJANGO_SECRET_KEY}
             - name: ADMIN_PASSWORD
               valueFrom:
-                secretKeyRef: {name: facegate-secrets, key: ADMIN_PASSWORD}
-            - name: WORK_START
-              value: "09:00"
-            - name: LATE_GRACE_MINUTES
-              value: "5"
-            - name: CHECKIN_EARLY_MINUTES
-              value: "30"
-            - name: MISSING_CHECKOUT_REMINDER_MINUTES
-              value: "10"
-            - name: AUTO_CLOSE_MISSING_CHECKOUT
-              value: "false"
-            - name: AUTO_CLOSE_AFTER_MINUTES
-              value: "30"
-            - name: ATTENDANCE_COOLDOWN_SECONDS
-              value: "60"
-            - name: LIVENESS
-              value: "off"
+                secretKeyRef: {name: web-secrets, key: ADMIN_PASSWORD}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: db-credentials, key: POSTGRES_PASSWORD}
           # /health also pings Postgres, so it is the readiness check: a pod that
           # cannot reach the database should not receive traffic. Liveness is a TCP
           # check, so a short database outage does not restart the whole app.

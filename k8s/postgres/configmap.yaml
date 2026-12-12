@@ -1,0 +1,14 @@
+# Everything Postgres reads that is not a credential. The database name and user are
+# also written into the StatefulSet's probes, so keep them in step if you change them.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-config
+  namespace: facegate
+  labels: {app: postgres}
+data:
+  # A subdirectory keeps initdb out of the volume root, where a fresh volume's
+  # lost+found makes it refuse to start.
+  PGDATA: /var/lib/postgresql/data/pgdata
+  POSTGRES_DB: facegate
+  POSTGRES_USER: facegate
