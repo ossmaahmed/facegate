@@ -1,6 +1,9 @@
 ---
 - name: Install Jenkins and its requirements on the Terraform instance
   hosts: all
+  # The Amazon Linux AMI logs in as ec2-user. The inventory sets this too; it is
+  # repeated here so a run never depends on inventory variable composition.
+  remote_user: ec2-user
   become: true
   roles:
     - java

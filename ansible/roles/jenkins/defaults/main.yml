@@ -11,3 +11,16 @@ jenkins_plugins:
 jenkins_http_port: 8080
 jenkins_repo_key_url: https://pkg.jenkins.io/rpm-stable/jenkins.io-2026.key
 jenkins_repo_url: https://pkg.jenkins.io/rpm-stable/jenkins.repo
+
+# The RPM installs the war here; the plugin manager reads it to resolve plugin
+# versions against the Jenkins version that is actually installed.
+jenkins_war_path: /usr/lib/jenkins/jenkins.war
+
+# Official Jenkins plugin installation manager, pinned to one release and
+# checked against the sha256 published next to the jar.
+jenkins_plugin_manager_version: "2.17.0"
+jenkins_plugin_manager_base_url: https://github.com/jenkinsci/plugin-installation-manager-tool/releases/download
+jenkins_plugin_manager_file: "jenkins-plugin-manager-{{ jenkins_plugin_manager_version }}.jar"
+jenkins_plugin_manager_url: "{{ jenkins_plugin_manager_base_url }}/{{ jenkins_plugin_manager_version }}/{{ jenkins_plugin_manager_file }}"
+jenkins_plugin_manager_sha256: "791f4b82363b6ee5686c180cb203237b4452d25154102caa3c960d662714f497"
+jenkins_plugin_manager_jar: "/opt/jenkins-plugin-manager/{{ jenkins_plugin_manager_file }}"
