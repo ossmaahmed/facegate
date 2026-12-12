@@ -36,14 +36,45 @@
   loop: "{{ jenkins_plugins }}"
   register: jenkins_plugin_files
 
-# jenkins-plugin-cli ships with the Jenkins package and pulls each plugin plus
-# its dependencies from the update center, as the jenkins user so the files
-# land owned by it.
+- name: Check that java and the Jenkins war are present
+  ansible.builtin.assert:
+    that:
+      - "'/usr/bin/java' is file"
+      - jenkins_war_path is file
+    fail_msg: >-
+      Installing plugins needs java and {{ jenkins_war_path }}.
+      Both come from the java role and the jenkins package above, so if one is
+      missing the install did not finish.
+    quiet: true
+
+- name: Create the directory for the plugin manager
+  ansible.builtin.file:
+    path: "{{ jenkins_plugin_manager_jar | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# get_url compares the checksum before downloading, so this runs once and is a
+# no-op afterwards.
+- name: Download the Jenkins plugin manager
+  ansible.builtin.get_url:
+    url: "{{ jenkins_plugin_manager_url }}"
+    dest: "{{ jenkins_plugin_manager_jar }}"
+    checksum: "sha256:{{ jenkins_plugin_manager_sha256 }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+# Runs as the jenkins user so the downloaded plugins land owned by it. The
+# manager resolves each plugin against the installed war and pulls the
+# dependencies the two plugins need.
 - name: Install the required plugins
   ansible.builtin.command:
     cmd: >-
-      /usr/bin/jenkins-plugin-cli
-      --plugin-dir /var/lib/jenkins/plugins
+      java -jar {{ jenkins_plugin_manager_jar }}
+      --war {{ jenkins_war_path }}
+      --plugin-download-directory /var/lib/jenkins/plugins
       --plugins {{ jenkins_plugins | join(' ') }}
   become: true
   become_user: jenkins
