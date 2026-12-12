@@ -1,0 +1,92 @@
+# Django. One replica on purpose: the container's start command runs
+# `manage.py migrate`, and two pods migrating at once can collide. Sessions are
+# signed cookies and the employee photos are rows in Postgres, so there is no
+# volume to share; scaling out means moving the migration to a Job first.
+# The image line is the only place this image is named; the tag is web-<version>.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: facegate
+  labels: {app: web}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      containers:
+        - name: web
+          image: ACCOUNT_ID.dkr.ecr.REGION.amazonaws.com/facegate:web-1.0
+          ports:
+            - containerPort: 8000
+          env:
+            # ALLOWED_HOSTS=* is the compose default and is safe here: the only way in
+            # is the Ingress, and Django's own CSRF check still compares the browser's
+            # Origin against the Host it sees.
+            - name: DJANGO_DEBUG
+              value: "false"
+            - name: ALLOWED_HOSTS
+              value: "*"
+            - name: TIME_ZONE
+              value: Africa/Cairo
+            - name: FACE_SERVICE_URL
+              value: http://face-service:8001
+            - name: POSTGRES_HOST
+              value: postgres
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_DB
+              value: facegate
+            - name: POSTGRES_USER
+              value: facegate
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: facegate-secrets, key: POSTGRES_PASSWORD}
+            - name: DJANGO_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: facegate-secrets, key: DJANGO_SECRET_KEY}
+            - name: ADMIN_USERNAME
+              value: admin
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: facegate-secrets, key: ADMIN_PASSWORD}
+            - name: WORK_START
+              value: "09:00"
+            - name: LATE_GRACE_MINUTES
+              value: "5"
+            - name: CHECKIN_EARLY_MINUTES
+              value: "30"
+            - name: MISSING_CHECKOUT_REMINDER_MINUTES
+              value: "10"
+            - name: AUTO_CLOSE_MISSING_CHECKOUT
+              value: "false"
+            - name: AUTO_CLOSE_AFTER_MINUTES
+              value: "30"
+            - name: ATTENDANCE_COOLDOWN_SECONDS
+              value: "60"
+            - name: LIVENESS
+              value: "off"
+          # /health also pings Postgres, so it is the readiness check: a pod that
+          # cannot reach the database should not receive traffic. Liveness is a TCP
+          # check, so a short database outage does not restart the whole app.
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: 8000}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}

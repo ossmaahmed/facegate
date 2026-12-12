@@ -1,0 +1,7 @@
+# Everything FaceGate runs in lives in this one namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: facegate
+  labels:
+    app.kubernetes.io/part-of: facegate

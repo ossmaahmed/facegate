@@ -1,0 +1,63 @@
+# One PostgreSQL 16, same as compose. The data volume comes from the facegate-db
+# StorageClass in storageclass/ and survives the pod. One replica: no failover,
+# no automatic backups.
+# The password is read from the Secret facegate-secrets, which you create yourself;
+# it is not in this file.
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: postgres
+  namespace: facegate
+  labels: {app: postgres}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector:
+    matchLabels: {app: postgres}
+  template:
+    metadata:
+      labels: {app: postgres}
+    spec:
+      securityContext:
+        fsGroup: 70   # postgres user in the alpine image; makes the volume writable
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            # A subdirectory keeps initdb out of the volume root, where a fresh
+            # volume's lost+found makes it refuse to start.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              value: facegate
+            - name: POSTGRES_USER
+              value: facegate
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: facegate-secrets, key: POSTGRES_PASSWORD}
+          # exec, not TCP: the probe runs inside the container, so it needs no
+          # network permission from the NetworkPolicies.
+          readinessProbe:
+            exec: {command: [sh, -c, "pg_isready -U facegate -d facegate"]}
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:
+            exec: {command: [sh, -c, "pg_isready -U facegate -d facegate"]}
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 1Gi}
+          volumeMounts:
+            - {name: data, mountPath: /var/lib/postgresql/data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: facegate-db
+        resources:
+          requests:
+            storage: 5Gi

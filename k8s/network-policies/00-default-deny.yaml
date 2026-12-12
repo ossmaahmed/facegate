@@ -1,0 +1,10 @@
+# Step 1: nothing talks to anything, in or out, until a policy below allows it.
+# Every rule after this one is an exception that has to be justified by a real call.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: facegate
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]

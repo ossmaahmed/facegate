@@ -1,0 +1,26 @@
+# One way in. The ALB created by the AWS Load Balancer Controller sends everything to
+# the gateway Service, and the gateway is the only pod that routes further: web, then
+# face-service. HTTP only for now; HTTPS needs an ACM certificate ARN and a DNS name.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: facegate
+  namespace: facegate
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    # nginx's own health endpoint, so a broken gateway is taken out of the target group.
+    alb.ingress.kubernetes.io/healthcheck-path: /nginx-health
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 80

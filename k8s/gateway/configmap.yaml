@@ -1,0 +1,58 @@
+# app/gateway/nginx.conf, unchanged except one line: the resolver.
+# The image's copy points at 127.0.0.11, Docker's embedded DNS, which does not exist
+# in Kubernetes. With that line nginx cannot resolve "web" and every request returns
+# 502 while the pod still reports healthy. Here the resolver is cluster DNS.
+# Keep this file in step with app/gateway/nginx.conf.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gateway-nginx
+  namespace: facegate
+  labels: {app: gateway}
+data:
+  default.conf: |
+    map $http_x_forwarded_proto $fwd_proto {
+        default $http_x_forwarded_proto;
+        ""      $scheme;
+    }
+
+    server {
+        listen 80;
+        server_name _;
+        server_tokens off;
+
+        # A base64 photo from a phone is bigger than nginx's 1m default.
+        client_max_body_size 12m;
+
+        # Resolve "web" per request through cluster DNS, so a restarted web pod
+        # with a new IP is picked up without reloading nginx.
+        resolver kube-dns.kube-system.svc.cluster.local valid=10s ipv6=off;
+        set $web_upstream http://web:8000;
+
+        gzip on;
+        gzip_min_length 512;
+        gzip_types text/css application/javascript application/json image/svg+xml;
+
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header X-Frame-Options "SAMEORIGIN" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+        location = /nginx-health {
+            access_log off;
+            default_type text/plain;
+            return 200 "ok\n";
+        }
+
+        location / {
+            proxy_pass $web_upstream;
+            proxy_http_version 1.1;
+            proxy_set_header Host $http_host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $fwd_proto;
+            proxy_set_header X-Forwarded-Host $http_host;
+            proxy_connect_timeout 10s;
+            proxy_read_timeout 60s;
+            proxy_send_timeout 60s;
+        }
+    }

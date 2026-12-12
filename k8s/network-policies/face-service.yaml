@@ -1,0 +1,16 @@
+# face-service: only web calls it, and it talks to the database and nothing else.
+# The Ingress in front never reaches it directly.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: face-service
+  namespace: facegate
+spec:
+  podSelector: {matchLabels: {app: face-service}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from: [{podSelector: {matchLabels: {app: web}}}]
+      ports: [{protocol: TCP, port: 8001}]
+  egress:
+    - to: [{podSelector: {matchLabels: {app: postgres}}}]
+      ports: [{protocol: TCP, port: 5432}]
