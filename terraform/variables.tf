@@ -64,9 +64,14 @@ variable "jenkins_key_name" {
   nullable    = true
 }
 
-variable "jenkins_access_cidr" {
-  description = "CIDR allowed to access Jenkins on ports 8080 and 22."
+variable "jenkins_admin_cidr" {
+  description = "CIDR allowed to access Jenkins on ports 8080 and 22. Keep this to the operator's own address."
   type        = string
+}
+
+variable "eks_public_access_cidrs" {
+  description = "CIDRs allowed to reach the public EKS API endpoint. Independent of jenkins_admin_cidr."
+  type        = list(string)
 }
 
 variable "cluster_name" {
@@ -78,7 +83,7 @@ variable "cluster_name" {
 variable "kubernetes_version" {
   description = "Kubernetes version for the EKS control plane."
   type        = string
-  default     = "1.34"
+  default     = "1.37"
 }
 
 variable "eks_node_instance_type" {
