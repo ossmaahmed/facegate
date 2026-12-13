@@ -1,0 +1,26 @@
+# The database's disk, as its own object in its own file.
+# The StatefulSet in statefulset.yaml mounts this claim by name: its pod has
+# volumes.data -> claimName postgres-data. There is no volumeClaimTemplate any more,
+# so the claim has to exist before the pod is scheduled. In this folder pvc.yaml
+# sorts before statefulset.yaml, so a plain `kubectl apply -f k8s-local/postgres/`
+# creates the claim first.
+# One replica, so one claim is right.
+# Local copy: storageClassName is minikube's built-in "standard" (the hostpath
+# provisioner), not the EKS facegate-db class. k8s-local/ has no storageclass/ folder
+# on purpose: minikube already ships this class, and the aws-ebs-csi-driver class in
+# k8s/storageclass/ does not exist here.
+# There is no PersistentVolume file: "standard" provisions the host path when this
+# claim is first used, so a hand-written PV would only fight it. Unlike facegate-db,
+# "standard" is reclaimPolicy Delete, so deleting this claim deletes the local database.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: facegate
+  labels: {app: postgres}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 5Gi

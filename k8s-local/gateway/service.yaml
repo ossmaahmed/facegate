@@ -1,0 +1,14 @@
+# ClusterIP: the Ingress in ingress/ points at this Service. Nothing is exposed
+# by this file alone.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gateway
+  namespace: facegate
+  labels: {app: gateway}
+spec:
+  selector: {app: gateway}
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80

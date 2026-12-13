@@ -1,0 +1,18 @@
+# Everything the face service reads that is not a credential, with the defaults
+# app/docker-compose.yml sets. LIVENESS here only decides whether /turn is expected to
+# be called; the web app owns the switch that turns the head-turn check on.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: face-service-config
+  namespace: facegate
+  labels: {app: face-service}
+data:
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: facegate
+  POSTGRES_USER: facegate
+  MATCH_THRESHOLD: "0.45"
+  TURN_THRESHOLD: "0.5"
+  LIVENESS: "off"
+  FACE_BACKEND: insightface

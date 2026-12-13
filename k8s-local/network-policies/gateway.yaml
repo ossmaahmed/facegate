@@ -1,0 +1,25 @@
+# gateway: the only pod the outside world may reach, and it may reach only web.
+# Local copy: ingress comes from the ingress-nginx controller pod in the ingress-nginx
+# namespace, not from a load balancer sitting in a VPC, so the source is that namespace
+# instead of the 10.0.0.0/16 CIDR the cluster copy allows. The rest of the rule is the
+# same: port 80 in, and egress only to web on 8000.
+# minikube's default CNI does not enforce NetworkPolicies; this file matters once you
+# run one that does (Calico, Cilium).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: gateway
+  namespace: facegate
+spec:
+  podSelector: {matchLabels: {app: gateway}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - {protocol: TCP, port: 80}
+  egress:
+    - to: [{podSelector: {matchLabels: {app: web}}}]
+      ports: [{protocol: TCP, port: 8000}]

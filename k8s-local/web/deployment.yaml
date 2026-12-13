@@ -1,0 +1,63 @@
+# Django. One replica on purpose: the container's start command runs
+# `manage.py migrate`, and two pods migrating at once can collide. Sessions are
+# signed cookies and the employee photos are rows in Postgres, so there is no
+# volume to share; scaling out means moving the migration to a Job first.
+# Local copy for minikube: the image is the one you build on this machine and load
+# with `minikube image load`. imagePullPolicy IfNotPresent is required here: a :latest
+# tag defaults to Always, and that pull would fail because the image exists only in
+# minikube's own container runtime, not in any registry.
+# Every value comes from web-config and web-secrets, except the database password,
+# which comes from the shared db-credentials Secret in postgres/.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: facegate
+  labels: {app: web}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: web}
+  template:
+    metadata:
+      labels: {app: web}
+    spec:
+      containers:
+        - name: web
+          image: facegate-web:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef: {name: web-config}
+          env:
+            - name: DJANGO_SECRET_KEY
+              valueFrom:
+                secretKeyRef: {name: web-secrets, key: DJANGO_SECRET_KEY}
+            - name: ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: web-secrets, key: ADMIN_PASSWORD}
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: db-credentials, key: POSTGRES_PASSWORD}
+          # /health also pings Postgres, so it is the readiness check: a pod that
+          # cannot reach the database should not receive traffic. Liveness is a TCP
+          # check, so a short database outage does not restart the whole app.
+          readinessProbe:
+            exec:
+              command:
+                - python
+                - -c
+                - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4).status == 200 else 1)
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: {port: 8000}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}

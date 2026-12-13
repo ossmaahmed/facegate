@@ -1,0 +1,21 @@
+# One way in. On minikube this is the ingress-nginx addon
+# (`minikube addons enable ingress`): everything goes to the gateway Service, and the
+# gateway is the only pod that routes further, web then face-service. HTTP only, same
+# as the cluster copy; no ALB annotations here because there is no AWS load balancer.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: facegate
+  namespace: facegate
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 80

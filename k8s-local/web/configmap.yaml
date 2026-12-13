@@ -1,0 +1,28 @@
+# Everything the Django app reads that is not a credential. The names and defaults are
+# the ones app/web/config/settings.py reads and app/docker-compose.yml sets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-config
+  namespace: facegate
+  labels: {app: web}
+data:
+  DJANGO_DEBUG: "false"
+  # Safe here: the only way in is the Ingress, and Django's own CSRF check still
+  # compares the browser's Origin against the Host it sees.
+  ALLOWED_HOSTS: "*"
+  TIME_ZONE: Africa/Cairo
+  FACE_SERVICE_URL: http://face-service:8001
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: facegate
+  POSTGRES_USER: facegate
+  ADMIN_USERNAME: admin
+  WORK_START: "09:00"
+  LATE_GRACE_MINUTES: "5"
+  CHECKIN_EARLY_MINUTES: "30"
+  MISSING_CHECKOUT_REMINDER_MINUTES: "10"
+  AUTO_CLOSE_MISSING_CHECKOUT: "false"
+  AUTO_CLOSE_AFTER_MINUTES: "30"
+  ATTENDANCE_COOLDOWN_SECONDS: "60"
+  LIVENESS: "off"
