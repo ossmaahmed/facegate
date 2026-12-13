@@ -1,0 +1,14 @@
+---
+# Pinned release, installed from the official GitHub release binary. The
+# checksum below is the sha256 of this archive as published in
+# trivy_<version>_checksums.txt, so change both together.
+trivy_version: "0.77.0"
+trivy_archive_sha256: "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6"
+
+trivy_archive: "trivy_{{ trivy_version }}_Linux-64bit.tar.gz"
+trivy_release_base_url: https://github.com/aquasecurity/trivy/releases/download
+trivy_release_url: "{{ trivy_release_base_url }}/v{{ trivy_version }}/{{ trivy_archive }}"
+trivy_archive_path: "/tmp/{{ trivy_archive }}"
+
+trivy_install_dir: /usr/local/bin
+trivy_binary_path: "{{ trivy_install_dir }}/trivy"

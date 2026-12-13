@@ -1,0 +1,45 @@
+---
+# The binary prints its version, so this tells the role whether this exact
+# release is already in place.
+- name: Read the installed Trivy version
+  ansible.builtin.command:
+    cmd: "{{ trivy_binary_path }} --version"
+  register: trivy_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install Trivy
+  when: trivy_installed.rc != 0 or trivy_version not in trivy_installed.stdout
+  block:
+    # get_url verifies the checksum before it installs anything, and skips the
+    # download when the archive on disk already matches it.
+    - name: Download the Trivy release archive
+      ansible.builtin.get_url:
+        url: "{{ trivy_release_url }}"
+        dest: "{{ trivy_archive_path }}"
+        checksum: "sha256:{{ trivy_archive_sha256 }}"
+        owner: root
+        group: root
+        mode: "0644"
+
+    # The archive holds the binary at its root, so unpacking it into the install
+    # directory puts it in place with the mode it was published with.
+    - name: Install the Trivy binary
+      ansible.builtin.unarchive:
+        src: "{{ trivy_archive_path }}"
+        dest: "{{ trivy_install_dir }}"
+        remote_src: true
+        include:
+          - trivy
+
+    - name: Remove the downloaded archive
+      ansible.builtin.file:
+        path: "{{ trivy_archive_path }}"
+        state: absent
+
+- name: Check that Trivy runs
+  ansible.builtin.command:
+    cmd: "{{ trivy_binary_path }} --version"
+  register: trivy_version_check
+  changed_when: false
+  failed_when: trivy_version_check.rc != 0

@@ -9,3 +9,5 @@
     - java
     - git
     - jenkins
+    - docker
+    - trivy

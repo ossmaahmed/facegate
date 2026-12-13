@@ -1,0 +1,22 @@
+---
+- name: Install Docker
+  ansible.builtin.dnf:
+    name: "{{ docker_packages }}"
+    state: present
+
+# started, not restarted: an already running daemon is left alone, so a rerun
+# does not interrupt builds that are in flight.
+- name: Enable and start Docker
+  ansible.builtin.systemd:
+    name: "{{ docker_service_name }}"
+    enabled: true
+    state: started
+
+# append keeps the groups the account already has; the module only reports a
+# change when the group is actually missing from it.
+- name: Add the Jenkins user to the docker group
+  ansible.builtin.user:
+    name: "{{ docker_jenkins_user }}"
+    groups: "{{ docker_group_name }}"
+    append: true
+  notify: Restart Jenkins

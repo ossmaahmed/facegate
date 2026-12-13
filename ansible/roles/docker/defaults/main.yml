@@ -1,0 +1,12 @@
+---
+# Amazon Linux 2023 ships Docker in its own repositories, so the role adds no
+# third-party repo. The package provides both the daemon and the CLI.
+docker_packages:
+  - docker
+
+docker_service_name: docker
+
+# The service account the Jenkins role creates. It gets the docker group so the
+# pipeline can build images without sudo.
+docker_jenkins_user: jenkins
+docker_group_name: docker

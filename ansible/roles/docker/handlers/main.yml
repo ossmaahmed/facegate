@@ -1,0 +1,8 @@
+---
+# A process keeps the groups it started with. The jenkins role starts the
+# service before this role runs, so Jenkins only sees the docker group after a
+# restart. This fires only when the group was actually added.
+- name: Restart Jenkins
+  ansible.builtin.systemd:
+    name: jenkins
+    state: restarted
