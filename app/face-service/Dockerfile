@@ -4,6 +4,11 @@
 # what used to hang for hours on a slow mirror.
 FROM python:3.11
 
+RUN apt-get update \
+    && apt-get install --only-upgrade --no-install-recommends -y \
+        libc-bin libc-dev-bin libc6 libc6-dev libunbound8 linux-libc-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
