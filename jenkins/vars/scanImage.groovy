@@ -10,6 +10,11 @@ def call(Map config = [:]) {
     String severity = (config.severity ?: 'HIGH,CRITICAL').toString().trim()
     String exitCode = (config.exitCode ?: 1).toString().trim()
     String cacheDir = (config.cacheDir ?: "${env.WORKSPACE}/.trivy-cache").toString().trim()
+    // Trivy exports and extracts the whole image into TMPDIR before it scans, and
+    // this instance has a small /tmp, so a multi-GB image such as face-service
+    // fills it up. The work happens in a disk-backed directory instead, and it is
+    // removed once the scan returns.
+    String tmpDir = (config.tmpDir ?: "${env.JENKINS_HOME ?: '/var/lib/jenkins'}/trivy-tmp").toString().trim()
     boolean ignoreUnfixed = config.containsKey('ignoreUnfixed') ? (config.ignoreUnfixed as boolean) : true
 
     if (sh(returnStatus: true, script: 'command -v trivy >/dev/null 2>&1') != 0) {
@@ -22,13 +27,17 @@ def call(Map config = [:]) {
     int status = sh(
         returnStatus: true,
         script: """
-            set -eu
-            trivy image --no-progress \\
+            set -u
+            mkdir -p '${tmpDir}' '${cacheDir}'
+            TMPDIR='${tmpDir}' trivy image --no-progress \\
                 --cache-dir '${cacheDir}' \\
                 --severity '${severity}' \\
                 --exit-code '${exitCode}' \\
                 ${flags} \\
                 '${image}'
+            status=\$?
+            rm -rf '${tmpDir}'
+            exit \$status
         """
     )
 
