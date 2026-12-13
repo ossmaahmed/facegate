@@ -14,7 +14,9 @@ WORKDIR /app
 # Requirements change far less often than code, so they get their own layer: editing anything
 # below never re-runs pip.
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+# Upgrade the copies of wheel and jaraco.context bundled inside setuptools.
+RUN python -m pip install --upgrade setuptools==80.10.2 \
+    && python -m pip install -r requirements.txt
 
 # Download the buffalo_l model at build time so requests never wait on a download. It sits
 # above the code copy, so a code change reuses it, and it also proves at build time that the
