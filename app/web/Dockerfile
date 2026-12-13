@@ -1,5 +1,10 @@
 FROM python:3.11-slim
 
+RUN apt-get update \
+    && apt-get install --only-upgrade --no-install-recommends -y \
+        libc6 libc-bin libssl3t64 openssl openssl-provider-legacy libzstd1 \
+    && rm -rf /var/lib/apt/lists/*
+
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1
@@ -7,7 +12,9 @@ ENV PYTHONUNBUFFERED=1 \
 WORKDIR /app
 
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+# Upgrade the copies of wheel and jaraco.context bundled inside setuptools.
+RUN python -m pip install --upgrade setuptools==80.10.2 \
+    && python -m pip install -r requirements.txt
 
 COPY . .
 
