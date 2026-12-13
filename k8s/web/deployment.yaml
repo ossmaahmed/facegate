@@ -15,6 +15,12 @@ metadata:
   labels: {app: web}
 spec:
   replicas: 1
+  # Recreate, not the default RollingUpdate: a rolling update on one replica starts the
+  # new pod before the old one stops, and both containers run `manage.py migrate` on
+  # start. One replica alone does not prevent that collision, which is the whole reason
+  # this Deployment is kept at one. A few seconds with no web pod is the cheaper trade.
+  strategy:
+    type: Recreate
   selector:
     matchLabels: {app: web}
   template:
