@@ -1,42 +1,133 @@
-# Jenkins CI
+# CI (Jenkins)
 
-One pipeline for all three services. `SERVICE` picks which one; the stages are
-the same.
+One pipeline builds, scans and pushes a single service image, then writes the new tag into
+that service's Kubernetes manifest and commits it back to `main`. `SERVICE` picks which
+service runs; the stages are the same for all three.
+
+## Layout
 
 ```
-Jenkinsfile                 the pipeline, at the repo root
-jenkins/vars/buildImage     docker build
-jenkins/vars/scanImage      trivy image, fails on the configured severities
-jenkins/vars/pushImage      docker push
-jenkins/vars/cleanupImage   docker image rm
-jenkins/vars/updateManifests  image line in k8s/<service>/deployment.yaml
-jenkins/vars/pushManifests  commit + push that file back
-jenkins/vars/ecrLogin       resolve the ECR registry, docker login
+Jenkinsfile                    the pipeline, at the repo root
+jenkins/vars/ecrLogin          find the ECR registry, docker login
+jenkins/vars/buildImage        docker build
+jenkins/vars/scanImage         trivy image, fails on the configured severities
+jenkins/vars/pushImage         docker push
+jenkins/vars/cleanupImage      docker image rm
+jenkins/vars/updateManifests   rewrite the image line in k8s/<service>/deployment.yaml
+jenkins/vars/pushManifests     commit and push that one file
 ```
 
-## One-time setup in Jenkins
+The Jenkinsfile loads the folder as a global library, `facegate-lib`, with
+`@Library('facegate-lib') _`. Each file in `jenkins/vars` becomes a step named after the
+file, so `ecrLogin(...)` in the pipeline is `jenkins/vars/ecrLogin.groovy`.
 
-1. Manage Jenkins > System > Global Pipeline Libraries > Add:
-   - Name: `facegate-lib`
-   - Default version: `main`
-   - Load implicitly: off
-   - Allow default version to be overridden: off
-   - Retrieval: Modern SCM > Git > this repository's URL
-   - Library path: `jenkins`
-   - Trusted: on
+## Stages
 
-2. Credential: ID `git_hub`, kind Username with password, username `ossmaahmed`,
-   password a GitHub token with `repo` scope. The job needs it for Push Manifests.
+There is no explicit Checkout stage. The checkout comes from the job configuration
+(Pipeline script from SCM), which puts the repository in the workspace before the first
+stage runs.
 
-3. Job: New Item > Pipeline, Pipeline script from SCM > Git > this repository,
-   branch `main`, script path `Jenkinsfile`.
+| Stage | What it does |
+| --- | --- |
+| `Prepare` | Checks that `docker`, `trivy`, `aws`, `git` and `curl` exist, that the Docker daemon is reachable, and that the GitHub credential exists. Then resolves the ECR registry, logs in, and works out the image reference |
+| `Build Image` | `docker build` with the service folder as context, tagged with the full ECR reference |
+| `Scan Image` | `trivy image` on the new image, failing the build on `HIGH,CRITICAL` |
+| `Push Image` | `docker push` of that same reference |
+| `Delete Image Locally` | `docker image rm` so the build box's disk does not fill with images |
+| `Update Manifests` | Rewrites the one `image:` line in `k8s/<service>/deployment.yaml` |
+| `Push Manifests` | Commits that file and pushes it to the manifest branch |
 
-The AWS side needs nothing: the Jenkins instance role already has ECR push
-access (terraform/models/server), and the registry URI is read at run time.
+`post { always }` runs the cleanup once more, so a failed build does not leave an image
+behind either.
+
+## Parameters
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `SERVICE` | `gateway` | Which service to build: `gateway`, `web` or `face-service` |
+| `IMAGE_TAG` | empty | Version suffix. Empty uses the Jenkins build number. The full tag is `<service>-<version>` |
+| `ECR_REPOSITORY` | `app` | ECR repository name, the same one Terraform creates |
+| `AWS_REGION` | empty | Empty resolves it from the build environment, the AWS CLI config, then the instance metadata |
+| `APP_DIR` | `app` | Build context is `<APP_DIR>/<service>` |
+| `MANIFEST_DIR` | `k8s` | Updated file is `<MANIFEST_DIR>/<service>/deployment.yaml` |
+| `MANIFEST_BRANCH` | `main` | Branch the manifest commit is pushed to |
+| `GIT_CREDENTIALS_ID` | `git_hub` | Jenkins credential for GitHub |
+| `TRIVY_SEVERITY` | `HIGH,CRITICAL` | Severities that fail the scan |
+| `TRIVY_EXIT_CODE` | `1` | `0` turns the gate into a report only |
+| `TRIVY_IGNORE_UNFIXED` | `true` | Ignore vulnerabilities with no fixed version yet |
+
+## The credential
+
+`git_hub`, of kind Username with password. The username is the GitHub account and the
+password is a GitHub token with `repo` scope. It is used for the manifest push, and passed
+to git as an `Authorization` header on that one command, so the token never lands in the
+remote URL or in `.git/config`.
+
+## How the registry is found
+
+Nothing about the AWS account is written in the repository. `ecrLogin` takes the repository
+name from `ECR_REPOSITORY`, resolves the region (parameter, environment, CLI config,
+instance metadata, in that order), then asks ECR for the repository URI:
+
+```bash
+aws ecr describe-repositories --repository-names app --region us-east-1 \
+  --query 'repositories[0].repositoryUri' --output text
+```
+
+The host part of that URI is the registry. Docker logs in with
+`aws ecr get-login-password`, using the EC2 instance role, so there are no AWS keys in
+Jenkins either. A different account or region needs no code change, only a parameter.
+
+## One-time setup
+
+1. **Shared library.** Manage Jenkins > System > Global Pipeline Libraries > Add:
+   name `facegate-lib`, default version `main`, retrieval Modern SCM > Git > this
+   repository, library path `jenkins`, Trusted on. Load implicitly stays off.
+2. **Credential.** Manage Jenkins > Credentials > Add, ID `git_hub`, kind Username with
+   password.
+3. **Job.** New Item > Pipeline, Pipeline script from SCM > Git > this repository, branch
+   `main`, script path `Jenkinsfile`.
+
+The AWS side needs nothing: the instance role from `terraform/models/server` already has
+ECR push rights.
+
+## How to verify it worked
+
+Run the job with `SERVICE=gateway`. Then:
+
+```bash
+# The image is in ECR, tagged gateway-<build number>.
+aws ecr list-images --repository-name app --region us-east-1 \
+  --query 'imageIds[?starts_with(imageTag, `gateway-`)].imageTag' --output table
+
+# The manifest commit is on main.
+git pull && git log --oneline -3
+
+# The manifest points at the new image.
+grep 'image:' k8s/gateway/deployment.yaml
+```
+
+The commit message looks like `ci(gateway): image gateway-7 [skip ci]`. The `[skip ci]` is
+there so a push-triggered job does not rebuild itself.
+
+To prove the scan gate works, run once with `TRIVY_SEVERITY=LOW`: the build fails on
+findings the default severities ignore. Set `TRIVY_EXIT_CODE=0` to get the same report
+without failing the build.
+
+## Why it is built this way
+
+- **One pipeline, one parameter.** Three services, one Jenkinsfile and one job; the service
+  name is data, not a copy of the pipeline.
+- **Scan before push.** A vulnerable image never reaches ECR, so nothing can deploy it.
+- **The manifest edit is checked, not assumed.** `updateManifests` requires exactly one
+  `image:` line in the file and exactly a one-line diff, and fails otherwise instead of
+  quietly editing the wrong container.
+- **The pipeline stops at the manifest commit.** Deployment belongs to Argo CD, which
+  watches the manifests. CI does not hold cluster credentials.
 
 ## Notes
 
-- Deploy is not here. Push Manifests updates the manifest; Argo CD applies it.
-- The manifest commit carries `[skip ci]` so a push-triggered job does not loop.
-- `docker`, `trivy` and `aws` are installed by ansible/roles; the pipeline stops
-  in Prepare if any of them is missing.
+- Deploy is not here. `Push Manifests` updates `k8s/<service>/deployment.yaml`; Argo CD
+  applies it.
+- `docker`, `trivy` and `aws` come from `ansible/`. `Prepare` stops the build with a clear
+  message if any of them is missing.
