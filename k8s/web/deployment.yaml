@@ -23,7 +23,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: REPOSITORY_URL:web-1.0
+          image: 908124814208.dkr.ecr.us-east-1.amazonaws.com/app:web-11
           ports:
             - containerPort: 8000
           envFrom:
