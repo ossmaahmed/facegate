@@ -50,15 +50,24 @@ Both Secret files ship with `change-me`:
   face-service all read.
 - `k8s-local/web/secret.yaml`: `DJANGO_SECRET_KEY` and `ADMIN_PASSWORD`, the owner login.
 
-## 5. Apply, namespace first
+## 5. Apply, one folder at a time
 
 ```powershell
 kubectl apply -f k8s-local/namespace/
-kubectl apply -f k8s-local/
+kubectl apply -f k8s-local/postgres/
+kubectl apply -f k8s-local/web/
+kubectl apply -f k8s-local/face-service/
+kubectl apply -f k8s-local/gateway/
+kubectl apply -f k8s-local/network-policies/
+kubectl apply -f k8s-local/ingress/
 ```
 
-The namespace has to exist before anything inside it. Then watch the pods, and give
-face-service a few minutes to load the model:
+Folder by folder, in that order, and not `kubectl apply -f k8s-local/`: this folder
+holds a README, and kubectl refuses a directory that contains a file it cannot parse
+("error reading [k8s-local/]: recognized file extensions are [.json .yaml .yml]"). The
+namespace also has to exist before anything inside it.
+
+Then watch the pods, and give face-service a few minutes to load the model:
 
 ```powershell
 kubectl get pods -n facegate -w
@@ -83,5 +92,17 @@ kubectl port-forward -n facegate svc/gateway 8080:80
 
 ## Teardown
 
-`kubectl delete -f k8s-local/` removes the stack, and it also deletes the database
-claim, so the local attendance data goes with it. `minikube stop` keeps it.
+Delete the same folders in reverse, for the same reason:
+
+```powershell
+kubectl delete -f k8s-local/ingress/
+kubectl delete -f k8s-local/network-policies/
+kubectl delete -f k8s-local/gateway/
+kubectl delete -f k8s-local/face-service/
+kubectl delete -f k8s-local/web/
+kubectl delete -f k8s-local/postgres/
+kubectl delete -f k8s-local/namespace/
+```
+
+That deletes the database claim as well, so the local attendance data goes with it.
+`minikube stop` keeps it.
