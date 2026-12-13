@@ -22,7 +22,7 @@ spec:
     spec:
       containers:
         - name: face-service
-          image: REPOSITORY_URL:face-service-1.0
+          image: 908124814208.dkr.ecr.us-east-1.amazonaws.com/app:face-service-10
           ports:
             - containerPort: 8001
           envFrom:
