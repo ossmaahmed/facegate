@@ -1,0 +1,24 @@
+# The database's disk, as its own object in its own file.
+# The StatefulSet in statefulset.yaml mounts this claim by name: its pod has
+# volumes.data -> claimName postgres-data. There is no volumeClaimTemplate any more,
+# so the claim has to exist before the pod is scheduled. In this folder pvc.yaml
+# sorts before statefulset.yaml, so a plain `kubectl apply -f k8s/postgres/` creates
+# the claim first.
+# One replica, so one claim is right.
+# There is no PersistentVolume file, on purpose: the facegate-db StorageClass in
+# storageclass/ provisions the EBS volume when this claim is first used
+# (volumeBindingMode: WaitForFirstConsumer), so a hand-written PV would only fight it.
+# That StorageClass is reclaimPolicy Retain, so deleting this claim does not delete
+# the data.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: postgres-data
+  namespace: facegate
+  labels: {app: postgres}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: facegate-db
+  resources:
+    requests:
+      storage: 5Gi

@@ -1,10 +1,8 @@
-# One PostgreSQL 16, same as compose. The data volume comes from the facegate-db
-# StorageClass in storageclass/ and survives the pod. One replica: no failover,
-# no automatic backups.
-# The volume is declared here, in volumeClaimTemplates, and not as a separate PVC
-# file: a StatefulSet's claim template is what gives each replica its own volume with
-# the stable name data-postgres-0, and a standalone PVC applied alongside it would
-# leave the StatefulSet still asking for its own. One owner, one place.
+# One PostgreSQL 16, same as compose. One replica: no failover, no automatic backups.
+# The data volume is the standalone PersistentVolumeClaim postgres-data in pvc.yaml,
+# mounted here by name, and it survives the pod. The claim is not declared inline as a
+# volumeClaimTemplate: the storage is its own Kubernetes object, in its own file, on
+# the facegate-db StorageClass in storageclass/.
 # Config comes from postgres-config, the password from the shared Secret
 # db-credentials; nothing is inline in this file.
 apiVersion: apps/v1
@@ -50,12 +48,7 @@ spec:
             limits: {memory: 1Gi}
           volumeMounts:
             - {name: data, mountPath: /var/lib/postgresql/data}
-  volumeClaimTemplates:
-    - metadata:
-        name: data
-      spec:
-        accessModes: [ReadWriteOnce]
-        storageClassName: facegate-db
-        resources:
-          requests:
-            storage: 5Gi
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: postgres-data
