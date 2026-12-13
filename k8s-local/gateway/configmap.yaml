@@ -1,7 +1,10 @@
-# app/gateway/nginx.conf, unchanged except one line: the resolver.
+# app/gateway/nginx.conf, unchanged except two lines: the resolver and the upstream
+# name.
 # The image's copy points at 127.0.0.11, Docker's embedded DNS, which does not exist
 # in Kubernetes. With that line nginx cannot resolve "web" and every request returns
-# 502 while the pod still reports healthy. Here the resolver is cluster DNS.
+# 502 while the pod still reports healthy. Here the resolver is cluster DNS, and the
+# upstream is the Service's full name because nginx's resolver does not use the search
+# domains.
 # Keep this file in step with app/gateway/nginx.conf.
 apiVersion: v1
 kind: ConfigMap
@@ -26,8 +29,13 @@ data:
 
         # Resolve "web" per request through cluster DNS, so a restarted web pod
         # with a new IP is picked up without reloading nginx.
+        # The upstream has to be the full name web.facegate.svc.cluster.local: with a
+        # resolver directive and a variable in proxy_pass, nginx looks the host up as an
+        # absolute name ("web.") and never tries the search domains in /etc/resolv.conf,
+        # so cluster DNS cannot answer a bare "web" and every request returns 502 with
+        # "web could not be resolved (2: Server failure)".
         resolver kube-dns.kube-system.svc.cluster.local valid=10s ipv6=off;
-        set $web_upstream http://web:8000;
+        set $web_upstream http://web.facegate.svc.cluster.local:8000;
 
         gzip on;
         gzip_min_length 512;
