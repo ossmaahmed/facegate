@@ -18,7 +18,7 @@ spec:
     spec:
       containers:
         - name: gateway
-          image: 908124814208.dkr.ecr.us-east-1.amazonaws.com/app:gateway-6
+          image: 908124814208.dkr.ecr.us-east-1.amazonaws.com/app:gateway-12
           ports:
             - containerPort: 80
           # wget against loopback, the same check compose runs, so the probe needs
