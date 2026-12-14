@@ -1,0 +1,34 @@
+# A temporary HTTPS front door. Browsers hand out a camera only on https or localhost,
+# and the ALB has no certificate, so the camera pages cannot be used from another machine
+# over the ALB address. cloudflared dials out to Cloudflare and serves a public
+# *.trycloudflare.com URL, so this pod accepts no inbound connection and needs no Service.
+# The URL is printed in the pod log and changes whenever the pod is replaced; a stable
+# name needs a Cloudflare account and a domain.
+# --url points at gateway:80, not the ALB: the tunnel enters the cluster and takes the
+# same path a browser inside the VPC would, so the gateway stays the only real entry.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudflared
+  namespace: facegate
+  labels: {app: cloudflared}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: cloudflared}
+  template:
+    metadata:
+      labels: {app: cloudflared}
+    spec:
+      containers:
+        - name: cloudflared
+          image: cloudflare/cloudflared:latest
+          args: [tunnel, --no-autoupdate, --url, http://gateway:80]
+          # No probe: the container serves no port of its own, so there is nothing to
+          # check. A restart costs a new URL, not a broken app.
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
