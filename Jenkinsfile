@@ -69,18 +69,22 @@ pipeline {
                     // explicit request and goes ahead.
                     if (params.SERVICE == 'auto' && message.contains('[skip ci]')) {
                         stopWithoutBuilding("the last commit is a manifest commit from this pipeline ('[skip ci]')")
+                    } else {
+                        services = params.SERVICE == 'auto' ? changedServices() : [params.SERVICE.trim()]
+                        if (!services) {
+                            stopWithoutBuilding('no service folder under the app directory changed in the last commit')
+                        } else {
+                            echo "Services to build: ${services.join(', ')}"
+                        }
                     }
-
-                    services = params.SERVICE == 'auto' ? changedServices() : [params.SERVICE.trim()]
-                    if (!services) {
-                        stopWithoutBuilding('no service folder under the app directory changed in the last commit')
-                    }
-                    echo "Services to build: ${services.join(', ')}"
                 }
             }
         }
 
         stage('Prepare') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 script {
                     for (String tool : ['docker', 'trivy', 'aws', 'git', 'curl']) {
@@ -112,6 +116,9 @@ pipeline {
         }
 
         stage('Build Image') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 script {
                     for (String service : services) {
@@ -122,6 +129,9 @@ pipeline {
         }
 
         stage('Scan Image') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 script {
                     for (String service : services) {
@@ -135,6 +145,9 @@ pipeline {
         }
 
         stage('Push Image') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 script {
                     for (String service : services) {
@@ -145,6 +158,9 @@ pipeline {
         }
 
         stage('Delete Image Locally') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 script {
                     for (String service : services) {
@@ -155,6 +171,9 @@ pipeline {
         }
 
         stage('Update Manifests') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 script {
                     manifestPaths = []
@@ -172,6 +191,9 @@ pipeline {
         }
 
         stage('Push Manifests') {
+            when {
+                expression { env.SKIP_BUILD != 'true' }
+            }
             steps {
                 script {
                     // One commit for every updated manifest: one push event, one build.
@@ -194,6 +216,9 @@ pipeline {
         }
         always {
             script {
+                if (env.SKIP_BUILD == 'true') {
+                    currentBuild.result = 'NOT_BUILT'
+                }
                 // The stage above already removed them; this covers failed builds.
                 for (String service : services) {
                     if (images[service]) {
@@ -243,9 +268,10 @@ def imageTags(def serviceList, def imageMap) {
     return serviceList.collect { imageMap[it].tokenize(':').last() }.join(' ')
 }
 
-// Ends the build without a failure: nothing to build is not an error, and a red
-// build for it would teach everyone to ignore red builds.
+// Skips the build without failing it: nothing to build is not an error, and a red
+// build for it would teach everyone to ignore red builds. Every stage after Detect
+// Changes checks this flag, and the post block turns it into a NOT_BUILT result.
 def stopWithoutBuilding(String reason) {
-    currentBuild.result = 'NOT_BUILT'
-    throw new hudson.AbortException("Stopped before building: ${reason}.")
+    env.SKIP_BUILD = 'true'
+    echo "Stopped before building: ${reason}."
 }
