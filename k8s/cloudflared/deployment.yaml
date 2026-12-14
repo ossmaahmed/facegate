@@ -23,7 +23,10 @@ spec:
       containers:
         - name: cloudflared
           image: cloudflare/cloudflared:latest
-          args: [tunnel, --no-autoupdate, --url, http://gateway:80]
+          # QUIC on UDP 7844 does not get through this cluster: the precheck suggests
+          # http2 and only the TCP check passes. So the tunnel runs over HTTP/2 on TCP
+          # 443/7844 instead, which the same NetworkPolicy already allows.
+          args: [tunnel, --no-autoupdate, --protocol, http2, --url, http://gateway:80]
           # No probe: the container serves no port of its own, so there is nothing to
           # check. A restart costs a new URL, not a broken app.
           resources:
