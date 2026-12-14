@@ -101,7 +101,7 @@ pipeline {
                         error("Prepare: the Jenkins credential '${params.GIT_CREDENTIALS_ID}' is missing or is not a Username with password credential.")
                     }
 
-                    Map ecr = ecrLogin(repositoryName: params.ECR_REPOSITORY, region: params.AWS_REGION)
+                    def ecr = ecrLogin(repositoryName: params.ECR_REPOSITORY, region: params.AWS_REGION)
                     String version = (params.IMAGE_TAG ?: '').trim() ?: env.BUILD_NUMBER
                     for (String service : services) {
                         images[service] = "${ecr.uri}:${service}-${version}"
@@ -214,11 +214,10 @@ def changedServices() {
     if (sh(returnStatus: true, script: 'git rev-parse --verify --quiet HEAD~1 >/dev/null') != 0) {
         error('Detect Changes: the previous commit is not in this checkout, so the change set cannot be read. Turn off "Shallow clone" on the Git source of this job.')
     }
-    List<String> paths = sh(returnStdout: true, script: 'git diff --name-only HEAD~1 HEAD')
-            .trim().split('\n')*.trim().findAll { it }
+    def paths = changedPaths(sh(returnStdout: true, script: 'git diff --name-only HEAD~1 HEAD'))
 
     String pattern = '^' + java.util.regex.Pattern.quote(appDir) + '/([^/]+)/'
-    Set<String> found = new LinkedHashSet<String>()
+    def found = new LinkedHashSet()
     for (String path : paths) {
         def match = path =~ pattern
         if (match.find()) {
@@ -230,6 +229,13 @@ def changedServices() {
         }
     }
     return found.sort()
+}
+
+// The CPS transformer cannot compile a spread expression, so the git output is
+// parsed here, outside CPS.
+@NonCPS
+def changedPaths(String output) {
+    return output.trim().split('\n')*.trim().findAll { it }
 }
 
 // The image tags without the registry, in the same order as the services.

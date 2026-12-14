@@ -7,7 +7,7 @@
 // the checkout that later stages use.
 
 def call(Map config = [:]) {
-    List<String> paths = (config.paths ?: []).collect { it.toString().trim() }.findAll { it }
+    def paths = (config.paths ?: []).collect { it.toString().trim() }.findAll { it }
     if (!paths) {
         error("pushManifests: 'paths' is required, the manifest files to commit.")
     }

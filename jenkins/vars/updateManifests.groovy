@@ -33,7 +33,7 @@ def call(Map config = [:]) {
         sed -i -E 's|^([[:space:]]*image:[[:space:]]*).*\$|\\1${image}|' '${path}'
     """
 
-    List<String> diff = sh(
+    def diff = sh(
         returnStdout: true,
         script: "git diff --numstat -- '${path}' || true"
     ).trim().split('\n').findAll { it.trim() }
