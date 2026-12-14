@@ -25,6 +25,14 @@ spec:
     # The cluster Argo CD itself runs in, not a registered external cluster.
     server: https://kubernetes.default.svc
     namespace: facegate
+  # The Secret values are set in the cluster by hand and must not be stored in a public
+  # repository, so Argo CD ignores their data: it reports no difference there and never
+  # writes the committed placeholder over a real value.
+  ignoreDifferences:
+    - group: ""
+      kind: Secret
+      jsonPointers:
+        - /data
   syncPolicy:
     automated:
       # A manifest deleted from k8s/ is deleted from the cluster on the next sync.
@@ -35,3 +43,6 @@ spec:
       # The namespace is a manifest of its own (k8s/namespace/), so Argo CD must not
       # create it implicitly. false is the default, written out to make the intent clear.
       - CreateNamespace=false
+      # Without this the ignoreDifferences above only affects the diff, and selfHeal
+      # would still write the placeholder back over the values patched into the cluster.
+      - RespectIgnoreDifferences=true

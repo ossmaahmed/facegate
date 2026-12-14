@@ -9,8 +9,7 @@ That is the whole point of the split: `jenkins/` ends at a git commit, and `argo
 from it. The image tag in git is the record of what is deployed.
 
 The repository is public, so Argo CD reads it over HTTPS with no repository credentials.
-Nothing secret goes into Argo CD's configuration; the two Secrets the app needs stay in
-`k8s/` where they already are.
+Nothing secret goes into Argo CD's configuration.
 
 ## Layout
 
@@ -28,12 +27,12 @@ watches that folder. Argo CD does not manage itself from this repository.
 2. **The AWS Load Balancer Controller.** Argo CD creates the Ingress from `k8s/ingress/`,
    but only the controller turns it into an ALB. Its install command is in
    `terraform/README.md`.
-3. **Real values in the two Secrets.** `k8s/postgres/secret.yaml` and `k8s/web/secret.yaml`
-   still ship `change-me`. Put the real values in those files and commit them before the
-   first sync: with `selfHeal` on, a Secret fixed with `kubectl edit` is reverted to the
-   committed placeholder.
-4. **Images in ECR.** Run the pipeline once for `gateway`, `web` and `face-service`, so the
+3. **Images in ECR.** Run the pipeline once for `gateway`, `web` and `face-service`, so the
    tags already committed in `k8s/` resolve.
+4. **Real values for the two Secrets.** `k8s/postgres/secret.yaml` and
+   `k8s/web/secret.yaml` ship `change-me`, and that placeholder stays in git: the repository
+   is public, so real credentials are never committed. You set them in the cluster, and
+   Argo CD is configured to leave them alone.
 
 ## Install
 
@@ -92,6 +91,48 @@ kubectl apply -f argocd/application.yaml
 Argo CD reads `k8s/` on `main` and creates everything in it. The folder also holds a
 README, which Argo CD ignores: it only reads `.yaml` and `.json`.
 
+## Then the Secrets, which Argo CD does not manage
+
+The Application ignores `/data` on Secrets, and `RespectIgnoreDifferences=true` makes that
+hold during a sync and not only in the diff. So Argo CD creates the two Secrets once, with
+the committed placeholder, and then leaves them alone: real values patched into the cluster
+are safe, and `selfHeal` never puts `change-me` back.
+
+Patch them:
+
+```bash
+kubectl -n facegate create secret generic db-credentials \
+  --from-literal=POSTGRES_PASSWORD='<database password>' \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+kubectl -n facegate create secret generic web-secrets \
+  --from-literal=DJANGO_SECRET_KEY='<long random string>' \
+  --from-literal=ADMIN_PASSWORD='<owner login password>' \
+  --dry-run=client -o yaml | kubectl apply -f -
+```
+
+**These values never go into git.** The two files in `k8s/` keep the placeholder on
+purpose; that is the only version that is committed.
+
+The pods read the Secrets as environment variables, so restart the two that changed:
+
+```bash
+kubectl -n facegate rollout restart deployment/web deployment/face-service
+```
+
+Postgres is the one to get right. It sets its superuser password once, when it initialises
+an empty volume, and patching the Secret afterwards does not change the password inside the
+database. If it already started with the placeholder, set it in the database too:
+
+```bash
+kubectl -n facegate exec -i postgres-0 -- psql -U facegate -d facegate -c \
+  "ALTER USER facegate WITH PASSWORD '<the same database password>'"
+```
+
+The simpler path on a fresh cluster is to create the two Secrets before you apply the
+Application: Postgres then initialises with the real password and nothing has to be
+changed after the fact.
+
 ## How to verify it worked
 
 ```bash
@@ -108,7 +149,7 @@ with every resource healthy.
 
 - **Stop running `kubectl apply -f k8s/...`.** The Application is the writer now. A manual
   apply is not fatal, but the two disagree and `selfHeal` reverts the manual change at the
-  next comparison.
+  next comparison. The Secrets are the exception: their data is yours to set.
 - **`prune: true` deletes.** A manifest removed from `k8s/` is deleted from the cluster on
   the next sync, together with the objects it created. Removing the Postgres StatefulSet
   does not lose the data, because `facegate-db` is `Retain`, but the claim and Service go
