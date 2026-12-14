@@ -163,3 +163,5 @@ Ingress, so give the controller a minute before destroying the VPC.
 - **One replica for web and face-service.** The web container runs `manage.py migrate` on
   start and two pods migrating at once collide, so the Deployment uses `Recreate` and stays
   at one. Scaling out means moving the migration into a Job first.
+
+  osamaahmed
