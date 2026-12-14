@@ -241,16 +241,12 @@ def changedServices() {
     }
     def paths = changedPaths(sh(returnStdout: true, script: 'git diff --name-only HEAD~1 HEAD'))
 
-    String pattern = '^' + java.util.regex.Pattern.quote(appDir) + '/([^/]+)/'
     def found = new LinkedHashSet()
     for (String path : paths) {
-        def match = path =~ pattern
-        if (match.find()) {
-            String service = match.group(1)
-            // A service is a folder under app/ with a Dockerfile; anything else there is not buildable.
-            if (fileExists("${appDir}/${service}/Dockerfile")) {
-                found << service
-            }
+        String service = serviceFromPath(path, appDir)
+        // A service is a folder under app/ with a Dockerfile; anything else there is not buildable.
+        if (service != null && fileExists("${appDir}/${service}/Dockerfile")) {
+            found << service
         }
     }
     return found.sort()
@@ -261,6 +257,16 @@ def changedServices() {
 @NonCPS
 def changedPaths(String output) {
     return output.trim().split('\n')*.trim().findAll { it }
+}
+
+// The service folder a changed path belongs to, or null when the path is not
+// under app/<service>/. The regex runs here, outside CPS, because a Matcher is
+// not serializable: as a local in the calling method it would be held across the
+// fileExists step and fail the build.
+@NonCPS
+def serviceFromPath(String path, String appDir) {
+    def match = path =~ ('^' + java.util.regex.Pattern.quote(appDir) + '/([^/]+)/')
+    return match.find() ? match.group(1) : null
 }
 
 // The image tags without the registry, in the same order as the services.
