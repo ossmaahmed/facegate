@@ -209,6 +209,11 @@ pipeline {
 // under app/<service>/ belongs to that service.
 def changedServices() {
     String appDir = (params.APP_DIR ?: 'app').toString().trim()
+    // A shallow checkout has no previous commit to compare with, so say that instead
+    // of failing on a git error nobody can read.
+    if (sh(returnStatus: true, script: 'git rev-parse --verify --quiet HEAD~1 >/dev/null') != 0) {
+        error('Detect Changes: the previous commit is not in this checkout, so the change set cannot be read. Turn off "Shallow clone" on the Git source of this job.')
+    }
     List<String> paths = sh(returnStdout: true, script: 'git diff --name-only HEAD~1 HEAD')
             .trim().split('\n')*.trim().findAll { it }
 
