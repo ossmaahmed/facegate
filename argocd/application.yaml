@@ -1,0 +1,37 @@
+# The only Argo CD object this repository owns: an Application that makes the cluster
+# match the manifests under k8s/ on main. Register it once with
+# `kubectl apply -f argocd/application.yaml`; from then on Argo CD does the applying.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: facegate
+  # The Application is a resource of the argocd namespace, not of the namespace it
+  # deploys into. Argo CD only watches for Applications in its own namespace.
+  namespace: argocd
+spec:
+  # The built-in project. It permits any cluster and any namespace, which is all this
+  # needs; a narrower AppProject can replace it later.
+  project: default
+  source:
+    # Public repository, so Argo CD reads it over HTTPS with no credentials stored in
+    # the cluster.
+    repoURL: https://github.com/ossmaahmed/facegate
+    # Only main is deployed. The pipeline commits image tags here, so a new tag on main
+    # is what triggers a rollout.
+    targetRevision: main
+    # The EKS manifests. k8s-local/ is the minikube copy and is deliberately not watched.
+    path: k8s
+  destination:
+    # The cluster Argo CD itself runs in, not a registered external cluster.
+    server: https://kubernetes.default.svc
+    namespace: facegate
+  syncPolicy:
+    automated:
+      # A manifest deleted from k8s/ is deleted from the cluster on the next sync.
+      prune: true
+      # A manual change to a live object is reverted to whatever git says.
+      selfHeal: true
+    syncOptions:
+      # The namespace is a manifest of its own (k8s/namespace/), so Argo CD must not
+      # create it implicitly. false is the default, written out to make the intent clear.
+      - CreateNamespace=false
