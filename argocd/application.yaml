@@ -21,6 +21,10 @@ spec:
     targetRevision: main
     # The EKS manifests. k8s-local/ is the minikube copy and is deliberately not watched.
     path: k8s
+    # k8s/ holds one folder per service, so the source has to recurse; without this Argo
+    # CD reads the top level, finds no manifests, and still reports the Application Synced.
+    directory:
+      recurse: true
   destination:
     # The cluster Argo CD itself runs in, not a registered external cluster.
     server: https://kubernetes.default.svc

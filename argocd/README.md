@@ -145,6 +145,10 @@ face service longer than the rest: it loads the InsightFace model before `/healt
 so it stays `Progressing` for a few minutes. In the UI the same state shows as a green card
 with every resource healthy.
 
+If the Application says `Synced` while the `facegate` namespace is still empty, check
+`directory.recurse` in the source: `k8s/` is one folder per service, and a non-recursive
+read finds no manifests and still reports `Synced`.
+
 ## Once Argo CD owns these resources
 
 - **Stop running `kubectl apply -f k8s/...`.** The Application is the writer now. A manual
