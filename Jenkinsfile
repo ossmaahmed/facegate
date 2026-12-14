@@ -179,7 +179,7 @@ pipeline {
                         pushManifests(paths: manifestPaths,
                                       branch: params.MANIFEST_BRANCH,
                                       credentialsId: params.GIT_CREDENTIALS_ID,
-                                      message: "ci(${services.join(',')}): image ${imageTags()} [skip ci]")
+                                      message: "ci(${services.join(',')}): image ${imageTags(services, images)} [skip ci]")
                     } else {
                         echo 'Nothing to push: the manifests already point at this build.'
                     }
@@ -190,7 +190,7 @@ pipeline {
 
     post {
         success {
-            echo "Done. ${services.join(', ')} is ${imageTags()} and ${manifestPaths ? manifestPaths.join(', ') : 'no manifest'} is on ${params.MANIFEST_BRANCH}."
+            echo "Done. ${services.join(', ')} is ${imageTags(services, images)} and ${manifestPaths ? manifestPaths.join(', ') : 'no manifest'} is on ${params.MANIFEST_BRANCH}."
         }
         always {
             script {
@@ -239,8 +239,8 @@ def changedPaths(String output) {
 }
 
 // The image tags without the registry, in the same order as the services.
-def imageTags() {
-    return services.collect { images[it].tokenize(':').last() }.join(' ')
+def imageTags(def serviceList, def imageMap) {
+    return serviceList.collect { imageMap[it].tokenize(':').last() }.join(' ')
 }
 
 // Ends the build without a failure: nothing to build is not an error, and a red
