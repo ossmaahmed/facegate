@@ -1,8 +1,8 @@
-// FaceGate CI. One pipeline for all three services: pick the service with the
-// SERVICE parameter and the same stages run for it.
+// FaceGate CI. One pipeline for all three services: it works out which service
+// the pushed commit changed and runs the same stages for each of them.
 //
-//   Build Image -> Scan Image -> Push Image -> Delete Image Locally
-//               -> Update Manifests -> Push Manifests
+//   Detect Changes -> Prepare -> Build Image -> Scan Image -> Push Image
+//                  -> Delete Image Locally -> Update Manifests -> Push Manifests
 //
 // The stage logic lives in the shared library under jenkins/vars, loaded as the
 // global library `facegate-lib` (see the README in jenkins/). Nothing here knows
@@ -13,15 +13,19 @@
 
 @Library('facegate-lib') _
 
-def imageRef = null
-def manifest = null
+// Services to build in this run, filled by Detect Changes and used by every stage after it.
+def services = []
+// service -> full image reference, filled by Prepare and replaced by Build Image.
+def images = [:]
+// Manifest files that really changed, filled by Update Manifests and committed once at the end.
+def manifestPaths = []
 
 pipeline {
     agent any
 
     parameters {
-        choice(name: 'SERVICE', choices: ['gateway', 'web', 'face-service'],
-               description: 'Service to build. Must match a folder under the app directory and a folder under the manifest directory.')
+        choice(name: 'SERVICE', choices: ['auto', 'gateway', 'web', 'face-service'],
+               description: 'Service to build. auto builds only the services whose app/<service>/ folder changed in the commit that triggered the build.')
         string(name: 'IMAGE_TAG', defaultValue: '',
                description: 'Version suffix for the image tag. Empty uses the Jenkins build number. The full tag is <service>-<version>.')
         string(name: 'ECR_REPOSITORY', defaultValue: 'app',
@@ -51,6 +55,31 @@ pipeline {
     }
 
     stages {
+        stage('Detect Changes') {
+            steps {
+                script {
+                    // The checkout lives here, not in the job config, because the
+                    // decision below needs the git history of this commit.
+                    checkout scm
+
+                    String message = sh(returnStdout: true, script: 'git log -1 --pretty=%B').trim()
+                    // A webhook run always uses auto, and the only commits carrying this
+                    // marker are the manifest commits this pipeline pushes, so rebuilding
+                    // them would loop forever. A manual run that names a service is an
+                    // explicit request and goes ahead.
+                    if (params.SERVICE == 'auto' && message.contains('[skip ci]')) {
+                        stopWithoutBuilding("the last commit is a manifest commit from this pipeline ('[skip ci]')")
+                    }
+
+                    services = params.SERVICE == 'auto' ? changedServices() : [params.SERVICE.trim()]
+                    if (!services) {
+                        stopWithoutBuilding('no service folder under the app directory changed in the last commit')
+                    }
+                    echo "Services to build: ${services.join(', ')}"
+                }
+            }
+        }
+
         stage('Prepare') {
             steps {
                 script {
@@ -74,8 +103,10 @@ pipeline {
 
                     Map ecr = ecrLogin(repositoryName: params.ECR_REPOSITORY, region: params.AWS_REGION)
                     String version = (params.IMAGE_TAG ?: '').trim() ?: env.BUILD_NUMBER
-                    imageRef = "${ecr.uri}:${params.SERVICE}-${version}"
-                    echo "Image for this build: ${imageRef}"
+                    for (String service : services) {
+                        images[service] = "${ecr.uri}:${service}-${version}"
+                    }
+                    echo "Images for this build: ${images.values().join(', ')}"
                 }
             }
         }
@@ -83,7 +114,9 @@ pipeline {
         stage('Build Image') {
             steps {
                 script {
-                    imageRef = buildImage(image: imageRef, context: "${params.APP_DIR}/${params.SERVICE}")
+                    for (String service : services) {
+                        images[service] = buildImage(image: images[service], context: "${params.APP_DIR}/${service}")
+                    }
                 }
             }
         }
@@ -91,10 +124,12 @@ pipeline {
         stage('Scan Image') {
             steps {
                 script {
-                    scanImage(image: imageRef,
-                              severity: params.TRIVY_SEVERITY,
-                              exitCode: params.TRIVY_EXIT_CODE,
-                              ignoreUnfixed: params.TRIVY_IGNORE_UNFIXED)
+                    for (String service : services) {
+                        scanImage(image: images[service],
+                                  severity: params.TRIVY_SEVERITY,
+                                  exitCode: params.TRIVY_EXIT_CODE,
+                                  ignoreUnfixed: params.TRIVY_IGNORE_UNFIXED)
+                    }
                 }
             }
         }
@@ -102,7 +137,9 @@ pipeline {
         stage('Push Image') {
             steps {
                 script {
-                    pushImage(image: imageRef)
+                    for (String service : services) {
+                        pushImage(image: images[service])
+                    }
                 }
             }
         }
@@ -110,7 +147,9 @@ pipeline {
         stage('Delete Image Locally') {
             steps {
                 script {
-                    cleanupImage(image: imageRef)
+                    for (String service : services) {
+                        cleanupImage(image: images[service])
+                    }
                 }
             }
         }
@@ -118,9 +157,16 @@ pipeline {
         stage('Update Manifests') {
             steps {
                 script {
-                    manifest = updateManifests(service: params.SERVICE,
-                                               image: imageRef,
-                                               manifestRoot: params.MANIFEST_DIR)
+                    manifestPaths = []
+                    for (String service : services) {
+                        Map manifest = updateManifests(service: service,
+                                                       image: images[service],
+                                                       manifestRoot: params.MANIFEST_DIR)
+                        if (manifest.changed) {
+                            manifestPaths << manifest.path
+                        }
+                    }
+                    echo(manifestPaths ? "Manifests to commit: ${manifestPaths.join(', ')}" : 'No manifest changed.')
                 }
             }
         }
@@ -128,11 +174,15 @@ pipeline {
         stage('Push Manifests') {
             steps {
                 script {
-                    pushManifests(path: manifest.path,
-                                  changed: manifest.changed,
-                                  branch: params.MANIFEST_BRANCH,
-                                  credentialsId: params.GIT_CREDENTIALS_ID,
-                                  message: "ci(${params.SERVICE}): image ${imageRef.tokenize(':').last()} [skip ci]")
+                    // One commit for every updated manifest: one push event, one build.
+                    if (manifestPaths) {
+                        pushManifests(paths: manifestPaths,
+                                      branch: params.MANIFEST_BRANCH,
+                                      credentialsId: params.GIT_CREDENTIALS_ID,
+                                      message: "ci(${services.join(',')}): image ${imageTags()} [skip ci]")
+                    } else {
+                        echo 'Nothing to push: the manifests already point at this build.'
+                    }
                 }
             }
         }
@@ -140,15 +190,51 @@ pipeline {
 
     post {
         success {
-            echo "Done. ${params.SERVICE} is ${imageRef} and ${manifest?.path ?: 'the manifest'} is on ${params.MANIFEST_BRANCH}."
+            echo "Done. ${services.join(', ')} is ${imageTags()} and ${manifestPaths ? manifestPaths.join(', ') : 'no manifest'} is on ${params.MANIFEST_BRANCH}."
         }
         always {
             script {
-                // The stage above already removed it; this covers failed builds.
-                if (imageRef) {
-                    cleanupImage(image: imageRef)
+                // The stage above already removed them; this covers failed builds.
+                for (String service : services) {
+                    if (images[service]) {
+                        cleanupImage(image: images[service])
+                    }
                 }
             }
         }
     }
+}
+
+// The commit that triggered the build decides what to build: a change anywhere
+// under app/<service>/ belongs to that service.
+def changedServices() {
+    String appDir = (params.APP_DIR ?: 'app').toString().trim()
+    List<String> paths = sh(returnStdout: true, script: 'git diff --name-only HEAD~1 HEAD')
+            .trim().split('\n')*.trim().findAll { it }
+
+    String pattern = '^' + java.util.regex.Pattern.quote(appDir) + '/([^/]+)/'
+    Set<String> found = new LinkedHashSet<String>()
+    for (String path : paths) {
+        def match = path =~ pattern
+        if (match.find()) {
+            String service = match.group(1)
+            // A service is a folder under app/ with a Dockerfile; anything else there is not buildable.
+            if (fileExists("${appDir}/${service}/Dockerfile")) {
+                found << service
+            }
+        }
+    }
+    return found.sort()
+}
+
+// The image tags without the registry, in the same order as the services.
+def imageTags() {
+    return services.collect { images[it].tokenize(':').last() }.join(' ')
+}
+
+// Ends the build without a failure: nothing to build is not an error, and a red
+// build for it would teach everyone to ignore red builds.
+def stopWithoutBuilding(String reason) {
+    currentBuild.result = 'NOT_BUILT'
+    throw new hudson.AbortException("Stopped before building: ${reason}.")
 }

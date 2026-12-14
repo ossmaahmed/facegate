@@ -1,8 +1,9 @@
 # CI (Jenkins)
 
-One pipeline builds, scans and pushes a single service image, then writes the new tag into
-that service's Kubernetes manifest and commits it back to `main`. `SERVICE` picks which
-service runs; the stages are the same for all three.
+One pipeline builds, scans and pushes the images of the services a push changed, then
+writes the new tags into their Kubernetes manifests and commits them back to `main` in one
+commit. `SERVICE` picks which service runs; `auto` works it out from the commit. The stages
+are the same for all three.
 
 ## Layout
 
@@ -14,7 +15,7 @@ jenkins/vars/scanImage         trivy image, fails on the configured severities
 jenkins/vars/pushImage         docker push
 jenkins/vars/cleanupImage      docker image rm
 jenkins/vars/updateManifests   rewrite the image line in k8s/<service>/deployment.yaml
-jenkins/vars/pushManifests     commit and push that one file
+jenkins/vars/pushManifests     commit and push those files in one commit
 ```
 
 The Jenkinsfile loads the folder as a global library, `facegate-lib`, with
@@ -23,19 +24,19 @@ file, so `ecrLogin(...)` in the pipeline is `jenkins/vars/ecrLogin.groovy`.
 
 ## Stages
 
-There is no explicit Checkout stage. The checkout comes from the job configuration
-(Pipeline script from SCM), which puts the repository in the workspace before the first
-stage runs.
+`Detect Changes` decides what the run builds, and that is why the checkout is a stage here
+rather than the job configuration: the decision needs the git history.
 
 | Stage | What it does |
 | --- | --- |
-| `Prepare` | Checks that `docker`, `trivy`, `aws`, `git` and `curl` exist, that the Docker daemon is reachable, and that the GitHub credential exists. Then resolves the ECR registry, logs in, and works out the image reference |
-| `Build Image` | `docker build` with the service folder as context, tagged with the full ECR reference |
-| `Scan Image` | `trivy image` on the new image, failing the build on `HIGH,CRITICAL` |
-| `Push Image` | `docker push` of that same reference |
+| `Detect Changes` | `checkout scm`, reads the last commit message, and works out the service list. An `auto` run ends as `NOT_BUILT` on a manifest commit from this pipeline (`[skip ci]`) or when the commit touched no service |
+| `Prepare` | Checks that `docker`, `trivy`, `aws`, `git` and `curl` exist, that the Docker daemon is reachable, and that the GitHub credential exists. Then resolves the ECR registry, logs in, and works out one image reference per service |
+| `Build Image` | `docker build` for each service, with its folder as context, tagged with the full ECR reference |
+| `Scan Image` | `trivy image` on each new image, failing the build on `HIGH,CRITICAL` |
+| `Push Image` | `docker push` of each reference |
 | `Delete Image Locally` | `docker image rm` so the build box's disk does not fill with images |
-| `Update Manifests` | Rewrites the one `image:` line in `k8s/<service>/deployment.yaml` |
-| `Push Manifests` | Commits that file and pushes it to the manifest branch |
+| `Update Manifests` | Rewrites the one `image:` line in each changed service's `k8s/<service>/deployment.yaml` |
+| `Push Manifests` | Commits every updated manifest in one commit and pushes it to the manifest branch |
 
 `post { always }` runs the cleanup once more, so a failed build does not leave an image
 behind either.
@@ -44,7 +45,7 @@ behind either.
 
 | Parameter | Default | Meaning |
 | --- | --- | --- |
-| `SERVICE` | `gateway` | Which service to build: `gateway`, `web` or `face-service` |
+| `SERVICE` | `auto` | Which service to build: `auto`, `gateway`, `web` or `face-service`. `auto` builds only the services whose `app/<service>/` folder changed in the commit that triggered the build |
 | `IMAGE_TAG` | empty | Version suffix. Empty uses the Jenkins build number. The full tag is `<service>-<version>` |
 | `ECR_REPOSITORY` | `app` | ECR repository name, the same one Terraform creates |
 | `AWS_REGION` | empty | Empty resolves it from the build environment, the AWS CLI config, then the instance metadata |
@@ -93,14 +94,15 @@ ECR push rights.
 
 ## How to verify it worked
 
-Run the job with `SERVICE=gateway`. Then:
+Push a real change to one service, for example one line in `app/gateway/nginx.conf`, and
+leave `SERVICE` on `auto`. The run should build `gateway` only. Then:
 
 ```bash
 # The image is in ECR, tagged gateway-<build number>.
 aws ecr list-images --repository-name app --region us-east-1 \
   --query 'imageIds[?starts_with(imageTag, `gateway-`)].imageTag' --output table
 
-# The manifest commit is on main.
+# One manifest commit is on main.
 git pull && git log --oneline -3
 
 # The manifest points at the new image.
@@ -108,7 +110,8 @@ grep 'image:' k8s/gateway/deployment.yaml
 ```
 
 The commit message looks like `ci(gateway): image gateway-7 [skip ci]`. The `[skip ci]` is
-there so a push-triggered job does not rebuild itself.
+what `Detect Changes` looks for: the job's webhook trigger fires on the manifest push too,
+and without the marker each build would start the next one.
 
 To prove the scan gate works, run once with `TRIVY_SEVERITY=LOW`: the build fails on
 findings the default severities ignore. Set `TRIVY_EXIT_CODE=0` to get the same report
@@ -117,7 +120,7 @@ without failing the build.
 ## Why it is built this way
 
 - **One pipeline, one parameter.** Three services, one Jenkinsfile and one job; the service
-  name is data, not a copy of the pipeline.
+  name is data, not a copy of the pipeline, and the commit decides it.
 - **Scan before push.** A vulnerable image never reaches ECR, so nothing can deploy it.
 - **The manifest edit is checked, not assumed.** `updateManifests` requires exactly one
   `image:` line in the file and exactly a one-line diff, and fails otherwise instead of
