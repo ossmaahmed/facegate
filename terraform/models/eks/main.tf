@@ -96,9 +96,18 @@ resource "aws_eks_node_group" "this" {
 }
 
 resource "aws_eks_addon" "vpc_cni" {
-  cluster_name                = aws_eks_cluster.this.name
-  addon_name                  = "vpc-cni"
-  configuration_values        = jsonencode({ enableNetworkPolicy = "true" })
+  cluster_name = aws_eks_cluster.this.name
+  addon_name   = "vpc-cni"
+
+  # The default ceiling is 11 pods per node on t3.small and the cluster ran out of pod
+  # slots, so prefix delegation is on: it raises that ceiling without adding nodes or cost.
+  configuration_values = jsonencode({
+    enableNetworkPolicy = "true"
+    env = {
+      ENABLE_PREFIX_DELEGATION = "true"
+    }
+  })
+
   resolve_conflicts_on_create = "OVERWRITE"
   resolve_conflicts_on_update = "OVERWRITE"
 }
