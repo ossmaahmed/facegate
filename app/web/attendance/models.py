@@ -80,10 +80,12 @@ class AttendanceRecord(models.Model):
     FLAG_BREAK_LONG = "break_long"
     FLAG_BREAK_NOT_ENDED = "break_not_ended"
     FLAG_NO_CHECK_OUT = "no_check_out"
+    FLAG_AUTO_CHECK_OUT = "auto_check_out"
     FLAG_CHOICES = [
         (FLAG_BREAK_LONG, "Break ran past the window"),
         (FLAG_BREAK_NOT_ENDED, "Break was never ended"),
         (FLAG_NO_CHECK_OUT, "No check-out"),
+        (FLAG_AUTO_CHECK_OUT, "Closed automatically"),
     ]
 
     CHECK_IN = "check_in"
@@ -100,14 +102,18 @@ class AttendanceRecord(models.Model):
     INSIDE_KINDS = (CHECK_IN, BREAK_END)
 
     # Who said this punch was a check-in and not a break. The kiosk and the employee's
-    # own page both ask the person; a fix is written by the owner's approval.
+    # own page both ask the person; a fix is written by the owner's approval. The one punch
+    # the app writes by itself is the check-out it places on a day nobody ended, and it
+    # says so here so the day can never read as a punch of the person's own.
     SOURCE_KIOSK = "kiosk"
     SOURCE_ME = "me"
     SOURCE_FIX = "fix"
+    SOURCE_AUTO = "auto"
     SOURCES = [
         (SOURCE_KIOSK, "Kiosk"),
         (SOURCE_ME, "My attendance"),
         (SOURCE_FIX, "Approved fix"),
+        (SOURCE_AUTO, "Closed automatically"),
     ]
 
     employee = models.ForeignKey(Employee, on_delete=models.PROTECT, related_name="records")

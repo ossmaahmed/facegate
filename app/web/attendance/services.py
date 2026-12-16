@@ -411,6 +411,10 @@ BREAK_REMINDER_MINUTES = 5
 SHIFT_END_REMINDER_MINUTES = 10
 # Checking out this long before the shift ends, with no approved request, asks first.
 EARLY_LEAVE_GUARD_MINUTES = 30
+# A day still open this long after its shift end is closed on the last punch the person
+# made. A check-out that never comes is the one thing that can leave a day open for ever,
+# so the app ends the day itself instead of waiting for a punch that is not coming.
+AUTO_CLOSE_GRACE_MINUTES = 30
 
 
 def break_minutes(payload):
@@ -432,7 +436,7 @@ def day_records(employee, day=None, include_voided=False):
     )
     if not include_voided:
         qs = qs.filter(voided=False)
-    return list(qs.order_by("recorded_at"))
+    return list(qs.order_by("recorded_at", "id"))
 
 
 def punch_state(employee, day=None):
@@ -710,6 +714,10 @@ def punch_receipt(record, now=None):
 def _punch_now_conflict(kind, state):
     """Why this action cannot be recorded at all, in words, or None."""
     if state["done"]:
+        if state["check_out"].source == AttendanceRecord.SOURCE_AUTO:
+            return ("Your day was closed automatically at "
+                    f"{_fmt(state['check_out'].recorded_at)} because it was not checked out. "
+                    "Ask the owner to fix it if that time is wrong.")
         return ("Your day is already closed at "
                 f"{_fmt(state['check_out'].recorded_at)}. Nothing more to record today.")
     if kind == AttendanceRecord.CHECK_IN and state["check_in"] is not None:
@@ -758,6 +766,14 @@ def record_punch(employee_id, kind, score, source=AttendanceRecord.SOURCE_KIOSK,
                     ),
                 }
         state = punch_state(employee, local_now.date())
+        # A day the app closed on its own is only a fallback for a day nobody ended: the
+        # person is here and their own check-out replaces it, so the row the app wrote is
+        # marked replaced before theirs is written.
+        if (kind == AttendanceRecord.CHECK_OUT and state["check_out"] is not None
+                and state["check_out"].source == AttendanceRecord.SOURCE_AUTO):
+            state["check_out"].voided = True
+            state["check_out"].save(update_fields=["voided"])
+            state = punch_state(employee, local_now.date())
         conflict = _punch_now_conflict(kind, state)
         if conflict is not None:
             return None, "not_now", {"message": conflict}
@@ -810,11 +826,12 @@ def _aware(day, clock):
 
 
 def flag_unfinished(day=None):
-    """Mark the days that broke a rule. Nothing is ever written on the person's behalf.
+    """Mark the days that broke a rule.
 
     A break nobody ended is flagged on the break itself once its window has passed, so the
-    owner can see it. No punch is invented here: the app never closes a break or a day for
-    somebody, because a punch is only ever the person's own.
+    owner can see it. No break is ever closed for somebody: a break is only ever the
+    person's own. The one punch the app writes itself is the check-out close_stale_days
+    places on a day nobody ended, and that row says the app wrote it.
     """
     day = day or timezone.localdate()
     if day > timezone.localtime().date():
@@ -839,6 +856,77 @@ def flag_unfinished(day=None):
             record.save(update_fields=["flag", "flag_minutes"])
             changed += 1
     return changed
+
+
+def close_stale_days(start=None, end=None, employee=None):
+    """Close the days nobody checked out of, once their grace has run out.
+
+    A day still open this long after its shift end is closed on the last punch the person
+    made, so a forgotten check-out cannot leave it open for ever. The row it writes says
+    the app closed the day, so the person and the owner both see that the day did not end
+    with a punch of their own, and the owner can still correct it through Fix a punch.
+
+    This runs whenever a day is read, so the answer never waits on a background job: the
+    same page, opened twice, says the same thing. Returns how many days it closed.
+    """
+    first = start or timezone.localdate()
+    last = end or first
+    now = timezone.now()
+    today = timezone.localtime(now).date()
+    if first > today:
+        return 0
+    begin, _ = day_bounds(first)
+    _, finish = day_bounds(min(last, today))
+    records = AttendanceRecord.objects.filter(
+        recorded_at__gte=begin, recorded_at__lt=finish, voided=False
+    )
+    if employee is not None:
+        records = records.filter(employee=employee)
+    by_day = {}
+    for record in records.order_by("recorded_at", "id"):
+        key = (record.employee_id, timezone.localtime(record.recorded_at).date())
+        by_day.setdefault(key, []).append(record)
+    closed = 0
+    for (_, day), recs in by_day.items():
+        if _close_stale_day(recs, day, now):
+            closed += 1
+    return closed
+
+
+def _close_stale_day(recs, day, now):
+    """Write the check-out a day never got, on its last punch. True when it wrote one."""
+    if any(record.kind == AttendanceRecord.CHECK_OUT for record in recs):
+        return False
+    # A day the app already closed keeps the row it wrote: closing it twice would be a
+    # second check-out nobody made.
+    if any(record.source == AttendanceRecord.SOURCE_AUTO for record in recs):
+        return False
+    if not any(record.kind == AttendanceRecord.CHECK_IN for record in recs):
+        return False
+    shift_end = _shift_end_of(recs)
+    if shift_end is None:
+        return False
+    ends_at = _aware(day, shift_end)
+    if now < ends_at + dt.timedelta(minutes=AUTO_CLOSE_GRACE_MINUTES):
+        return False
+    last = recs[-1]
+    AttendanceRecord.objects.create(
+        employee_id=last.employee_id,
+        kind=AttendanceRecord.CHECK_OUT,
+        # The day ends where the person's last punch left it: nothing is claimed about
+        # what they did after that, and this row is the one the owner can correct.
+        recorded_at=last.recorded_at,
+        score=last.score,
+        source=AttendanceRecord.SOURCE_AUTO,
+        flag=AttendanceRecord.FLAG_AUTO_CHECK_OUT,
+        flag_minutes=max(0, int((now - ends_at).total_seconds() // 60)),
+        shift_start=last.shift_start,
+        shift_end=last.shift_end,
+        break_start=last.break_start,
+        break_end=last.break_end,
+        grace_minutes=last.grace_minutes,
+    )
+    return True
 
 
 def _worked(recs, now, live):
@@ -956,6 +1044,8 @@ def _day_facts(recs, now, live, shift_end=None):
             flags.append("Break was never ended")
         elif record.flag == AttendanceRecord.FLAG_NO_CHECK_OUT:
             flags.append("No check-out")
+        elif record.flag == AttendanceRecord.FLAG_AUTO_CHECK_OUT:
+            flags.append("Closed automatically")
     if break_start is not None and break_end is not None and break_start.break_start and break_start.break_end:
         window = (
             dt.datetime.combine(dt.date(2000, 1, 1), break_start.break_end)
@@ -977,6 +1067,8 @@ def _day_facts(recs, now, live, shift_end=None):
     return {
         "flag": " / ".join(flags) if flags else None,
         "flag_minutes": flag_minutes,
+        # The day was ended by the app, not by a punch of the person's own.
+        "auto_closed": any(r.flag == AttendanceRecord.FLAG_AUTO_CHECK_OUT for r in recs),
         "check_in": _fmt(check_in.recorded_at) if check_in else None,
         "check_out": _fmt(check_out.recorded_at) if check_out else None,
         "break_start": _fmt(break_start.recorded_at) if break_start else None,
@@ -1066,7 +1158,10 @@ def _activity(records, day):
     }
     items = []
     for record in records:
-        action, tone = labels.get(record.kind, ("scanned", "plain"))
+        if record.source == AttendanceRecord.SOURCE_AUTO:
+            action, tone = "day closed automatically", "warn"
+        else:
+            action, tone = labels.get(record.kind, ("scanned", "plain"))
         items.append({
             "sort": record.recorded_at.isoformat(),
             "time": _fmt(record.recorded_at),
@@ -1102,6 +1197,9 @@ def day_summary(day=None):
     """Everything the dashboard needs for one local day, ready to serialise as JSON."""
     day = day or timezone.localdate()
     flag_unfinished(day)
+    # A day nobody checked out of is closed before the report reads it, so the dashboard
+    # never shows a day as still open once its grace has run out.
+    close_stale_days(day)
     start, end = day_bounds(day)
     now = timezone.now()
     live = day == timezone.localdate()
@@ -1109,7 +1207,7 @@ def day_summary(day=None):
     records = list(
         AttendanceRecord.objects.filter(recorded_at__gte=start, recorded_at__lt=end, voided=False)
         .select_related("employee")
-        .order_by("recorded_at")
+        .order_by("recorded_at", "id")
     )
     # A removed employee leaves the dashboard entirely; their days live in the archive.
     employees = list(Employee.objects.filter(deleted_at__isnull=True).order_by("name"))
@@ -1145,15 +1243,18 @@ def day_summary(day=None):
                             and day < started[emp.id]),
             "waiting": bool(not recs and before_check_in and emp.active),
             "events": [{"kind": r.kind, "time": _fmt(r.recorded_at)} for r in recs],
-            # The owner's log says when a day ended early, and by how much.
+            # The owner's log says when a day ended early, and by how much. A day the app
+            # closed is not somebody leaving early, so it is left out of both numbers.
             "left_early": (
                 _duration(_early_minutes(recs[-1]) * 60)
                 if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT
+                and recs[-1].source != AttendanceRecord.SOURCE_AUTO
                 and _early_minutes(recs[-1]) > 0 else ""
             ),
             "left_early_minutes": (
                 _early_minutes(recs[-1])
-                if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT else 0
+                if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT
+                and recs[-1].source != AttendanceRecord.SOURCE_AUTO else 0
             ),
             **facts,
         })
@@ -1432,6 +1533,8 @@ def _day_status(facts, payload, day, today, live, leave_state=None, started_on=N
         return "On break", "info"
     if facts["inside"] and live:
         return "In progress", "info"
+    if facts.get("auto_closed"):
+        return "Closed automatically", "warn"
     if facts["check_out"]:
         return "On time", "ok"
     return "No check-out", "warn"
@@ -1440,8 +1543,11 @@ def _day_status(facts, payload, day, today, live, leave_state=None, started_on=N
 def day_detail(employee, day, today=None):
     """One day, read from the snapshot on its records so old days keep their hours."""
     today = today or timezone.localdate()
-    # A break nobody ended is flagged when the day is read, never closed for them.
+    # A break nobody ended is flagged when the day is read, never closed for them. A day
+    # nobody checked out of is closed here, once its grace has run out, so every view of
+    # the day reads the same closed day.
     flag_unfinished(day)
+    close_stale_days(day, employee=employee)
     start, end = day_bounds(day)
     recs = day_records(employee, day)
     if recs:
@@ -1473,13 +1579,17 @@ def day_detail(employee, day, today=None):
         "measured_against": measured_against(payload),
         "leave": leave_state,
         # A day that ended before its shift did says so, with the minutes: the owner sees
-        # it on the log and the person sees it on their week.
+        # it on the log and the person sees it on their week. A day the app closed is not
+        # somebody leaving early, so it is left out of both numbers.
         "left_early_minutes": (
-            _early_minutes(recs[-1]) if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT else 0
+            _early_minutes(recs[-1]) if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT
+            and recs[-1].source != AttendanceRecord.SOURCE_AUTO else 0
         ),
         "left_early": (
             _duration(_early_minutes(recs[-1]) * 60)
-            if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT and _early_minutes(recs[-1]) > 0
+            if recs and recs[-1].kind == AttendanceRecord.CHECK_OUT
+            and recs[-1].source != AttendanceRecord.SOURCE_AUTO
+            and _early_minutes(recs[-1]) > 0
             else ""
         ),
         **facts,
@@ -1494,13 +1604,16 @@ def month_summary(employee, year=None, month=None, searched_day=None):
     first, last = _month_bounds(year, month)
     if last > today:
         last = today
+    # The month is read after its days are settled: a day left open is closed before the
+    # table counts it.
+    close_stale_days(first, last, employee=employee)
     start, end = day_bounds(first)
     _, end = day_bounds(last)
 
     recs = list(
         AttendanceRecord.objects.filter(
             employee=employee, recorded_at__gte=start, recorded_at__lt=end, voided=False
-        ).order_by("recorded_at")
+        ).order_by("recorded_at", "id")
     )
     by_day = {}
     for record in recs:
@@ -1740,6 +1853,10 @@ def day_guide(employee, day=None):
     the small print around it. Nothing in this function writes a record.
     """
     day = day or timezone.localdate()
+    # The card is the first thing the person opens in the evening, so the day it shows is
+    # closed here when its grace has run out rather than waiting for a punch that is not
+    # coming. Nothing about the day changes on screen: it is read once and shown once.
+    close_stale_days(day, employee=employee)
     now = timezone.localtime()
     hours = day_hours(employee, day)
     recs = day_records(employee, day)
@@ -1807,6 +1924,10 @@ def day_guide(employee, day=None):
                 "text": f"Your shift ends in {SHIFT_END_REMINDER_MINUTES} minutes",
                 "detail": _fmt_time(hours["shift_end"]),
             }
+            # Checking out is the one thing left to do, so it is the big button while the
+            # nudge is up. On a break the end-break button stays the big one.
+            if not state["on_break"]:
+                reminder["action"] = {"kind": AttendanceRecord.CHECK_OUT, "label": "Check out"}
         elif seconds_to_end <= 0 and not state["done"]:
             reminder = {
                 "kind": "shift_over",
@@ -1820,11 +1941,20 @@ def day_guide(employee, day=None):
         primary = reminder["action"]["kind"]
 
     if state["done"]:
-        big = {"value": _fmt(state["check_out"].recorded_at), "label": "Checked out"}
-        early = _early_minutes(state["check_out"])
-        line = (f"You checked out {_duration(early * 60)} early" if early > 0
-                else "You checked out on time")
-        say = f"{_duration(facts['net_seconds'])} worked today. Nothing left to record."
+        if state["check_out"].source == AttendanceRecord.SOURCE_AUTO:
+            # The day did not end with a punch of the person's own, so the card says what
+            # happened and points at the fix that is still open to them.
+            big = {"value": _fmt(state["check_out"].recorded_at), "label": "Closed automatically"}
+            line = "You did not check out"
+            say = (f"Your day was closed automatically at {_fmt(state['check_out'].recorded_at)}, "
+                   "on your last punch, because it was never checked out. If that is wrong, "
+                   "ask the owner to fix it.")
+        else:
+            big = {"value": _fmt(state["check_out"].recorded_at), "label": "Checked out"}
+            early = _early_minutes(state["check_out"])
+            line = (f"You checked out {_duration(early * 60)} early" if early > 0
+                    else "You checked out on time")
+            say = f"{_duration(facts['net_seconds'])} worked today. Nothing left to record."
     elif countdown:
         minutes_left = countdown["seconds_left"] // 60
         # With nothing left on the clock the caption must not still be counting down.
@@ -1980,15 +2110,19 @@ def punch_rows(employee, day=None):
             else:
                 meta = "Break ended"
         else:
-            state = punch_state(employee, local.date())
-            facts = _day_facts(state["records"], timezone.now(), False, record.shift_end)
-            meta = f"Day {_duration(facts['net_seconds'])}"
+            if record.source == AttendanceRecord.SOURCE_AUTO:
+                meta = "The app closed the day here: no check-out was recorded"
+            else:
+                state = punch_state(employee, local.date())
+                facts = _day_facts(state["records"], timezone.now(), False, record.shift_end)
+                meta = f"Day {_duration(facts['net_seconds'])}"
         fix = pending.get(record.id)
         done = approved.get(record.id)
         rows.append({
             "id": record.id,
             "kind": record.kind,
-            "label": PUNCH_VERBS[record.kind],
+            "label": ("Closed automatically" if record.source == AttendanceRecord.SOURCE_AUTO
+                      else PUNCH_VERBS[record.kind]),
             "time": local.strftime("%H:%M"),
             "meta": meta,
             "voided": record.voided,
@@ -2316,6 +2450,8 @@ def week_summary(employee, anchor=None, picked_day=None):
         start, end = _week_bounds(limit)
     for offset in range(7):
         flag_unfinished(start + dt.timedelta(days=offset))
+    # One pass for the whole week: a day left open is closed before the week reads it.
+    close_stale_days(start, end, employee=employee)
     first_bound, _ = day_bounds(start)
     _, last_bound = day_bounds(end)
 
@@ -2323,7 +2459,7 @@ def week_summary(employee, anchor=None, picked_day=None):
         AttendanceRecord.objects.filter(
             employee=employee, recorded_at__gte=first_bound, recorded_at__lt=last_bound,
             voided=False,
-        ).order_by("recorded_at")
+        ).order_by("recorded_at", "id")
     )
     by_day = {}
     for record in records:
@@ -2449,6 +2585,8 @@ def owner_week_summary(anchor=None):
     start, end = _week_bounds(anchor or today)
     for offset in range(7):
         flag_unfinished(start + dt.timedelta(days=offset))
+    # The owner's week reads the same closed days the dashboard does.
+    close_stale_days(start, end)
     first_bound, _ = day_bounds(start)
     _, last_bound = day_bounds(end)
     now = timezone.now()
@@ -2456,7 +2594,7 @@ def owner_week_summary(anchor=None):
     records = list(
         AttendanceRecord.objects.filter(
             recorded_at__gte=first_bound, recorded_at__lt=last_bound, voided=False,
-        ).order_by("recorded_at")
+        ).order_by("recorded_at", "id")
     )
     by_person = {}
     for record in records:

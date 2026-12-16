@@ -762,15 +762,6 @@ class ScanRuleTests(TestCase):
         self.assertEqual(row["flag"], "No check-out")
         self.assertEqual(row["flag_minutes"], 10)
 
-    def test_nothing_closes_a_day_on_its_own(self):
-        # Even with the old auto-close switch on, the app never punches for somebody: the
-        # day is flagged and the reminder is shown instead.
-        self.record(AttendanceRecord.CHECK_IN, 9, 0)
-        with override_settings(AUTO_CLOSE_MISSING_CHECKOUT=True):
-            with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 18, 0)):
-                services.flag_unfinished(self.today)
-        self.assertFalse(AttendanceRecord.objects.filter(kind=AttendanceRecord.CHECK_OUT).exists())
-
     # Rule 8: the day closes at the check-out, and a scan after midnight is a new day.
 
     def test_a_punch_after_the_check_out_is_refused_and_writes_nothing(self):
@@ -808,6 +799,105 @@ class ScanRuleTests(TestCase):
         self.assertTrue(problems)
         self.assertIn("the break has to sit inside the shift", problems[0])
         self.assertEqual(Schedule.objects.get(weekday=0).break_start, dt.time(13, 0))
+
+
+class AutoCloseTests(TestCase):
+    """A day nobody checked out of is closed on its last punch once its grace runs out.
+
+    Shift 09:00-17:00, so the thirty minutes of grace are over at 17:30.
+    """
+
+    def setUp(self):
+        self.today = timezone.localdate()
+        self.employee, _ = make_employee()
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00")
+        # The snapshot a real punch carries: the day keeps the hours it was measured on.
+        self.check_in = AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.CHECK_IN,
+            recorded_at=at(self.today, 9, 0), score=0.8,
+            shift_start=dt.time(9, 0), shift_end=dt.time(17, 0),
+            break_start=dt.time(13, 0), break_end=dt.time(14, 0), grace_minutes=0,
+        )
+
+    def close_at(self, hour, minute):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, hour, minute)):
+            return services.close_stale_days(self.today, employee=self.employee)
+
+    def check_outs(self):
+        return AttendanceRecord.objects.filter(kind=AttendanceRecord.CHECK_OUT)
+
+    def test_a_day_past_its_grace_is_closed_on_its_last_punch(self):
+        self.assertEqual(self.close_at(17, 30), 1)
+        out = self.check_outs().get()
+        self.assertEqual(out.source, AttendanceRecord.SOURCE_AUTO)
+        self.assertEqual(out.flag, AttendanceRecord.FLAG_AUTO_CHECK_OUT)
+        # Closed where the person's last punch left it, not at the hour the app noticed.
+        self.assertEqual(timezone.localtime(out.recorded_at), at(self.today, 9, 0))
+
+    def test_a_day_inside_its_grace_stays_open(self):
+        self.assertEqual(self.close_at(17, 29), 0)
+        self.assertFalse(self.check_outs().exists())
+
+    def test_it_closes_a_day_once(self):
+        self.assertEqual(self.close_at(17, 35), 1)
+        self.assertEqual(self.close_at(18, 0), 0)
+        self.assertEqual(self.check_outs().count(), 1)
+
+    def test_a_day_with_no_check_in_is_left_alone(self):
+        other, _ = make_employee("Omar Ali")
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 18, 0)):
+            self.assertEqual(services.close_stale_days(self.today, employee=other), 0)
+
+    def test_the_owner_report_says_the_day_was_closed_automatically(self):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 18, 0)):
+            summary = services.day_summary(self.today)
+        row = next(r for r in summary["per_employee"] if r["employee_id"] == self.employee.id)
+        self.assertTrue(row["auto_closed"])
+        self.assertEqual(row["flag"], "Closed automatically")
+        self.assertEqual(row["check_out"], "09:00")
+        # A day the app ended is not somebody leaving eight hours early.
+        self.assertEqual(row["left_early"], "")
+        self.assertEqual(row["left_early_minutes"], 0)
+
+    def test_the_persons_page_says_the_day_was_closed_automatically(self):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 18, 0)):
+            guide = services.day_guide(self.employee)
+        self.assertEqual(guide["state"], "done")
+        self.assertEqual(guide["big"]["label"], "Closed automatically")
+        self.assertIn("closed automatically", guide["say"])
+        self.assertIn({"action": "fix", "label": "Fix a punch"}, guide["links"])
+        self.assertEqual(guide["punches"][-1]["label"], "Closed automatically")
+
+    def test_the_check_out_nudge_appears_in_the_last_ten_minutes_only(self):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 16, 49)):
+            self.assertIsNone(services.day_guide(self.employee)["reminder"])
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 16, 51)):
+            guide = services.day_guide(self.employee)
+        self.assertEqual(guide["reminder"]["kind"], "shift_ending")
+        # The one thing left to do is the big button while the nudge is up.
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.CHECK_OUT)
+
+    def test_the_persons_own_check_out_replaces_the_automatic_one(self):
+        self.close_at(18, 0)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 18, 5)):
+            record, status, _ = services.record_punch(
+                self.employee.id, AttendanceRecord.CHECK_OUT, 0.9)
+        self.assertIsNone(status)
+        self.assertEqual(record.source, AttendanceRecord.SOURCE_KIOSK)
+        self.assertEqual(timezone.localtime(record.recorded_at), at(self.today, 18, 5))
+        # The row the app wrote stays on the day, marked as replaced.
+        self.assertTrue(self.check_outs().get(source=AttendanceRecord.SOURCE_AUTO).voided)
+
+    def test_the_owner_can_still_fix_the_closed_day(self):
+        self.close_at(18, 0)
+        closed = self.check_outs().get()
+        fix, problem = services.request_fix(self.employee, closed.id, FixRequest.WRONG_TIME)
+        self.assertIsNone(problem)
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 18, 30)):
+            decided, problem = services.decide_fix(fix.id, True, fixed_time=dt.time(17, 0))
+        self.assertIsNone(problem)
+        self.assertEqual(decided.correction.kind, AttendanceRecord.CHECK_OUT)
+        self.assertEqual(services.day_detail(self.employee, self.today)["check_out"], "17:00")
 
 
 class VerifyTests(TestCase):

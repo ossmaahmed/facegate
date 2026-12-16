@@ -62,9 +62,10 @@
   const BELL = '<path d="M18 8a6 6 0 10-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M13.7 21a2 2 0 01-3.4 0"/>';
 
   // A day that broke a rule carries a flag from the server; the manager sees it next to
-  // the status instead of having to open the day.
+  // the status instead of having to open the day. A day the app closed already says so in
+  // its status, so the flag is not repeated beside it.
   function statusBadge(row) {
-    return statusChip(row) + (row.flag
+    return statusChip(row) + (row.flag && !row.auto_closed
       ? ' <span class="badge badge-warn" title="' + row.flag + '"><span class="dot"></span>Flag</span>'
       : '');
   }
@@ -75,6 +76,9 @@
     if (row.not_started) return '<span class="badge badge-muted"><span class="dot"></span>Not yet started</span>';
     if (row.on_leave) return '<span class="badge badge-leave"><span class="dot"></span>On leave</span>';
     if (row.on_break) return '<span class="badge badge-info"><span class="dot"></span>On break</span>';
+    // The app ended this day itself because nobody checked out, and the row says so
+    // instead of reading like a check-out the person made.
+    if (row.auto_closed) return '<span class="badge badge-warn"><span class="dot"></span>Closed automatically</span>';
     if (row.inside && isToday) return '<span class="badge badge-ok"><span class="dot"></span>In</span>';
     if (row.inside) return '<span class="badge badge-warn"><span class="dot"></span>No check-out</span>';
     if (row.records) return '<span class="badge badge-out"><span class="dot"></span>Out</span>';
