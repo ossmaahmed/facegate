@@ -1,0 +1,17 @@
+# The face-service policy only admits web. NetworkPolicies add up rather than override,
+# so Prometheus in the monitoring namespace needs its own rule to scrape /metrics;
+# nothing else is opened.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-prometheus
+  namespace: facegate
+spec:
+  podSelector: {matchLabels: {app: face-service}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+      ports: [{protocol: TCP, port: 8001}]
