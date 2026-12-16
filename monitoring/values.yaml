@@ -58,6 +58,14 @@ kubeProxy:
   enabled: false
 
 grafana:
+  # Grafana 12 tries to preinstall about twenty plugins from grafana.com on startup.
+  # Their downloads time out here before port 3000 opens. Prometheus is built in, so
+  # none of those plugins are needed.
+  env:
+    GF_PLUGINS_PREINSTALL_DISABLED: "true"
+  # Give a slow cold start time to open port 3000 before liveness checks begin.
+  livenessProbe:
+    initialDelaySeconds: 120
   # The admin password comes from a Secret made with kubectl before the install, so no
   # password is ever in git. The chart reads the keys admin-user and admin-password.
   admin:
