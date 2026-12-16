@@ -1,0 +1,96 @@
+# Values for prometheus-community/kube-prometheus-stack on the EKS cluster: three t3.small
+# nodes (2 vCPU, 2 GiB each) with about 1.7 GiB of memory requests still free. The chart's
+# defaults ask for more than that, so every component here gets a small request and a limit
+# that still lets it work. Install command and memory budget: README.md in this folder.
+
+# No Alertmanager. Alerts would have nowhere to go, and a firing alert that nobody reads is
+# worse than no alert. It goes back in when there is a receiver (email or Slack) to send to.
+alertmanager:
+  enabled: false
+
+prometheus:
+  prometheusSpec:
+    # 250Mi holds the chart's own recording rules plus the face-service series at a 6h
+    # window. The limit is there so a heavy query kills the scrape loop, not the node.
+    # No CPU limit on purpose: throttling Prometheus makes every scrape late.
+    resources:
+      requests:
+        cpu: 100m
+        memory: 250Mi
+      limits:
+        memory: 800Mi
+
+    # Six hours is the shortest window that still shows a whole working day. Memory use
+    # follows the sample rate and the series count, so a longer window costs RAM, not disk.
+    retention: 6h
+
+    # No storageSpec, so the data lives in the pod's emptyDir and is lost on every restart.
+    # That is fine for a project cluster and it avoids a volume to pay for. The upgrade is a
+    # volumeClaimTemplate: 10Gi of gp3 is about $0.80 a month and keeps the history.
+    # The trade is explicit: nothing here survives `kubectl delete pod`.
+
+    # Take ServiceMonitors from every namespace. Left at true, the operator only picks up
+    # the ones this release labels itself, so a ServiceMonitor added later in another
+    # namespace would be ignored with no error anywhere.
+    serviceMonitorSelectorNilUsesHelmValues: false
+
+    # face-service is not part of this chart and has no ServiceMonitor, so it is scraped by
+    # a plain job instead. The target is the Service name, not a pod IP: the Service keeps
+    # working when the pod is replaced.
+    additionalScrapeConfigs:
+      - job_name: face-service
+        metrics_path: /metrics
+        scrape_interval: 15s
+        static_configs:
+          - targets:
+              - face-service.facegate.svc.cluster.local:8001
+
+# EKS runs etcd, the controller manager, the scheduler and kube-proxy on the control plane
+# side, where their metrics ports are not reachable from a pod scrape. Left enabled, the
+# four jobs sit in the target list as down and every dashboard shows gaps that mean nothing.
+kubeEtcd:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+
+grafana:
+  # The admin password comes from a Secret made with kubectl before the install, so no
+  # password is ever in git. The chart reads the keys admin-user and admin-password.
+  admin:
+    existingSecret: grafana-admin
+  resources:
+    requests:
+      memory: 100Mi
+    limits:
+      memory: 250Mi
+
+# The cluster state exporter: pod restarts, deployment replicas, node conditions. Small and
+# cheap, and it is where most of the useful "is the app healthy" series come from.
+kube-state-metrics:
+  resources:
+    requests:
+      memory: 50Mi
+    limits:
+      memory: 150Mi
+
+# A DaemonSet, so this request is paid once per node: 30Mi times three is 90Mi of the budget.
+# It reads node CPU, memory and disk from the host, which is what the cluster dashboards use.
+prometheus-node-exporter:
+  resources:
+    requests:
+      memory: 30Mi
+    limits:
+      memory: 100Mi
+
+# The operator is the controller that turns ServiceMonitors and Prometheus objects into
+# config. One replica, and it mostly idles, so a small request is enough.
+prometheusOperator:
+  resources:
+    requests:
+      memory: 50Mi
+    limits:
+      memory: 200Mi
