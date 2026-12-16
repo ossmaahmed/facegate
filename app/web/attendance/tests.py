@@ -802,7 +802,7 @@ class ScanRuleTests(TestCase):
 
 
 class AutoCloseTests(TestCase):
-    """A day nobody checked out of is closed on its last punch once its grace runs out.
+    """A day nobody checked out of is closed at its shift end once its grace runs out.
 
     Shift 09:00-17:00, so the thirty minutes of grace are over at 17:30.
     """
@@ -826,13 +826,28 @@ class AutoCloseTests(TestCase):
     def check_outs(self):
         return AttendanceRecord.objects.filter(kind=AttendanceRecord.CHECK_OUT)
 
-    def test_a_day_past_its_grace_is_closed_on_its_last_punch(self):
+    def test_a_day_past_its_grace_is_closed_at_its_shift_end(self):
         self.assertEqual(self.close_at(17, 30), 1)
         out = self.check_outs().get()
         self.assertEqual(out.source, AttendanceRecord.SOURCE_AUTO)
         self.assertEqual(out.flag, AttendanceRecord.FLAG_AUTO_CHECK_OUT)
-        # Closed where the person's last punch left it, not at the hour the app noticed.
-        self.assertEqual(timezone.localtime(out.recorded_at), at(self.today, 9, 0))
+        # Closed at the end of the shift, not at the hour the app noticed and not on the
+        # last punch: a forgotten check-out must not read as a day of no work.
+        self.assertEqual(timezone.localtime(out.recorded_at), at(self.today, 17, 0))
+        detail = services.day_detail(self.employee, self.today)
+        self.assertEqual(detail["check_out"], "17:00")
+
+    def test_a_late_break_end_is_not_left_after_the_check_out(self):
+        AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.BREAK_START,
+            recorded_at=at(self.today, 16, 0), score=0.8)
+        AttendanceRecord.objects.create(
+            employee=self.employee, kind=AttendanceRecord.BREAK_END,
+            recorded_at=at(self.today, 18, 0), score=0.8)
+        self.assertEqual(self.close_at(18, 30), 1)
+        out = self.check_outs().get()
+        # The day can only end after the last punch it holds.
+        self.assertEqual(timezone.localtime(out.recorded_at), at(self.today, 18, 0))
 
     def test_a_day_inside_its_grace_stays_open(self):
         self.assertEqual(self.close_at(17, 29), 0)
@@ -854,7 +869,7 @@ class AutoCloseTests(TestCase):
         row = next(r for r in summary["per_employee"] if r["employee_id"] == self.employee.id)
         self.assertTrue(row["auto_closed"])
         self.assertEqual(row["flag"], "Closed automatically")
-        self.assertEqual(row["check_out"], "09:00")
+        self.assertEqual(row["check_out"], "17:00")
         # A day the app ended is not somebody leaving eight hours early.
         self.assertEqual(row["left_early"], "")
         self.assertEqual(row["left_early_minutes"], 0)
