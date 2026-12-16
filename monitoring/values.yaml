@@ -61,8 +61,12 @@ grafana:
   # Grafana 12 tries to preinstall about twenty plugins from grafana.com on startup.
   # Their downloads time out here before port 3000 opens. Prometheus is built in, so
   # none of those plugins are needed.
+  # Grafana 12 runs an internal API server over its SQLite store. At 250Mi it spent
+  # its time retrying SQLITE_BUSY locks; a single request took two minutes.
+  # WAL mode cuts lock contention, and the larger limit gives it room.
   env:
     GF_PLUGINS_PREINSTALL_DISABLED: "true"
+    GF_DATABASE_WAL: "true"
   # Give a slow cold start time to open port 3000 before liveness checks begin.
   livenessProbe:
     initialDelaySeconds: 120
@@ -72,9 +76,10 @@ grafana:
     existingSecret: grafana-admin
   resources:
     requests:
-      memory: 100Mi
+      cpu: 100m
+      memory: 150Mi
     limits:
-      memory: 250Mi
+      memory: 512Mi
 
 # The cluster state exporter: pod restarts, deployment replicas, node conditions. Small and
 # cheap, and it is where most of the useful "is the app healthy" series come from.
