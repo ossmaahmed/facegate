@@ -115,9 +115,6 @@ CHECKIN_EARLY_MINUTES = env_int("CHECKIN_EARLY_MINUTES", 30)
 # An in-app reminder on the employee's own page, this long after the shift ends, when the
 # check-out is still missing.
 MISSING_CHECKOUT_REMINDER_MINUTES = env_int("MISSING_CHECKOUT_REMINDER_MINUTES", 10)
-# Closing someone's day for them is the owner's decision, so it is off unless asked for.
-AUTO_CLOSE_MISSING_CHECKOUT = env("AUTO_CLOSE_MISSING_CHECKOUT", "false").lower() == "true"
-AUTO_CLOSE_AFTER_MINUTES = env_int("AUTO_CLOSE_AFTER_MINUTES", 30)
 
 # A photo posted from the kiosk camera or uploaded from a phone. Django rejects any
 # request body over DATA_UPLOAD_MAX_MEMORY_SIZE with a bare 400 before the view runs,
@@ -128,10 +125,6 @@ MAX_IMAGE_B64_BYTES = env_int("MAX_IMAGE_B64_BYTES", 8 * 1024 * 1024)
 LIVENESS_FRAMES = env_int("LIVENESS_FRAMES", 16)
 DATA_UPLOAD_MAX_MEMORY_SIZE = env_int("DATA_UPLOAD_MAX_MEMORY_SIZE", 12 * 1024 * 1024)
 FILE_UPLOAD_MAX_MEMORY_SIZE = DATA_UPLOAD_MAX_MEMORY_SIZE
-
-# One face scan flips check-in to check-out. Without a cooldown a double tap, or the
-# auto-scan catching the same person twice, records a checkout nobody asked for.
-ATTENDANCE_COOLDOWN_SECONDS = env_int("ATTENDANCE_COOLDOWN_SECONDS", 60)
 
 LOGGING = {
     "version": 1,
