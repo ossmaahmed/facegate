@@ -13,6 +13,16 @@ roles the cluster add-ons need. Run it once, then configure the box with `ansibl
 | `models/eks` | EKS cluster with a public and a private API endpoint, a managed node group of three `t3.small` workers (minimum 2, maximum 3) in the private subnets, the add-ons `vpc-cni` (network policy enforcement on), `kube-proxy`, `coredns` and `aws-ebs-csi-driver`, plus two IRSA roles: one for the EBS CSI driver and one for the AWS Load Balancer Controller |
 | `models/ecr` | One private repository (`app` by default), immutable tags, scan on push, keep the most recent 30 images |
 
+`vpc-cni` runs with prefix delegation on. With its defaults a `t3.small` node stops at 11
+pods: the CNI gives every pod its own secondary IP address and the instance type only
+allows 12 addresses across its network interfaces, one of them the node's own. The cluster
+hit that limit and new pods stayed `Pending`. Prefix delegation makes the CNI attach `/28`
+prefixes instead, 16 addresses at a time, which lifts the ceiling to 110 pods per node with
+no extra node and no extra cost. The trade is address use: each node holds at least one
+`/28` block from its subnet, so the private subnets need 16 addresses of headroom per node
+rather than one per pod. Nodes already running keep their old limit until the node group
+replaces them.
+
 The Jenkins instance has no `user_data`. It is an empty Amazon Linux 2023 box with the
 `AnsibleGroup=jenkins` tag, and `ansible/` is what installs everything on it.
 
