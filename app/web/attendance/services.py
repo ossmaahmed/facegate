@@ -861,10 +861,12 @@ def flag_unfinished(day=None):
 def close_stale_days(start=None, end=None, employee=None):
     """Close the days nobody checked out of, once their grace has run out.
 
-    A day still open this long after its shift end is closed on the last punch the person
-    made, so a forgotten check-out cannot leave it open for ever. The row it writes says
-    the app closed the day, so the person and the owner both see that the day did not end
-    with a punch of their own, and the owner can still correct it through Fix a punch.
+    A day still open this long after its shift end is closed at its shift end, so a
+    forgotten check-out cannot leave it open for ever, and it cannot read as a day of no
+    work either: the hours between the last punch and the end of the shift are the hours
+    nobody had to punch for. The row it writes says the app closed the day, so the person
+    and the owner both see that the day did not end with a punch of their own, and the
+    owner can still correct it through Fix a punch.
 
     This runs whenever a day is read, so the answer never waits on a background job: the
     same page, opened twice, says the same thing. Returns how many days it closed.
@@ -910,12 +912,14 @@ def _close_stale_day(recs, day, now):
     if now < ends_at + dt.timedelta(minutes=AUTO_CLOSE_GRACE_MINUTES):
         return False
     last = recs[-1]
+    # The day ends at its shift end: that is the honest reading of a day nobody punched
+    # out of, and it is never placed before a punch the person did make, so a late break
+    # end cannot end up after the check-out. This row is the one the owner can correct.
+    closed_at = max(ends_at, last.recorded_at)
     AttendanceRecord.objects.create(
         employee_id=last.employee_id,
         kind=AttendanceRecord.CHECK_OUT,
-        # The day ends where the person's last punch left it: nothing is claimed about
-        # what they did after that, and this row is the one the owner can correct.
-        recorded_at=last.recorded_at,
+        recorded_at=closed_at,
         score=last.score,
         source=AttendanceRecord.SOURCE_AUTO,
         flag=AttendanceRecord.FLAG_AUTO_CHECK_OUT,
@@ -1947,8 +1951,8 @@ def day_guide(employee, day=None):
             big = {"value": _fmt(state["check_out"].recorded_at), "label": "Closed automatically"}
             line = "You did not check out"
             say = (f"Your day was closed automatically at {_fmt(state['check_out'].recorded_at)}, "
-                   "on your last punch, because it was never checked out. If that is wrong, "
-                   "ask the owner to fix it.")
+                   "the end of your shift, because it was never checked out. If that is "
+                   "wrong, ask the owner to fix it.")
         else:
             big = {"value": _fmt(state["check_out"].recorded_at), "label": "Checked out"}
             early = _early_minutes(state["check_out"])
