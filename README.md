@@ -11,18 +11,24 @@ Terraform for the AWS side, Ansible for the Jenkins box, a Jenkins pipeline that
 scans and pushes the images, Argo CD that deploys them from git, and Prometheus and Grafana
 for the metrics.
 
-<!--
-SCREENSHOTS - to be added as docs/screenshots/*.png in a follow-up commit. Each line below is
-the exact markdown to uncomment once the picture is in place.
+## Screenshots
 
-| Kiosk | Owner dashboard |
+| | |
 | --- | --- |
-| ![Kiosk](docs/screenshots/kiosk.png) | ![Dashboard](docs/screenshots/dashboard.png) |
+| <img src="docs/screenshots/admin-dashboard.png" alt="Owner dashboard over HTTPS"> | <img src="docs/screenshots/employee-page.png" alt="Employee page over HTTPS"> |
+| The owner dashboard, live on the CloudFront HTTPS name: today's totals, the day log with net hours and overtime, and the activity feed, served by the pods on EKS. | The employee's own page on the same name: one card with the next action, and the shift and break window the owner set in the schedule. |
 
-| Grafana dashboard | Argo CD | Jenkins |
-| --- | --- | --- |
-| ![Grafana](docs/screenshots/grafana.png) | ![Argo CD](docs/screenshots/argocd.png) | ![Jenkins](docs/screenshots/jenkins.png) |
--->
+<img src="docs/screenshots/grafana.png" alt="Grafana dashboard" width="100%">
+
+Grafana on live traffic: verifies per second by result, p95 latency, and pod restarts, CPU and memory for the `facegate` namespace.
+
+<img src="docs/screenshots/argocd.png" alt="Argo CD application" width="100%">
+
+Argo CD: the `facegate` Application Healthy and Synced to `main`, applying `k8s/` on its own after the pipeline commits.
+
+<img src="docs/screenshots/jenkins.png" alt="Jenkins stage view" width="100%">
+
+Jenkins build 59: the commit touched only documentation, so Detect Changes skipped build, scan and push instead of rebuilding identical images.
 
 ## What it does
 
