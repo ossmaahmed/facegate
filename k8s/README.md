@@ -92,8 +92,11 @@ Wait for the `ADDRESS` column. The first ALB takes about three minutes. Then ope
 `http://<address>/`, which redirects to the kiosk. `/admin` is the owner dashboard.
 
 It is HTTP only. The Ingress listens on port 80 and has no certificate, so the browser will
-not allow the camera on that address from another machine. For a real kiosk, add an ACM
-certificate and a DNS name, then add the HTTPS listener to the Ingress.
+not allow the camera on that address from another machine.
+
+The kiosk is opened on the CloudFront name instead, `https://d2anbglzao4owx.cloudfront.net`,
+which serves the same gateway over HTTPS on CloudFront's own certificate. The distribution
+and the one Django setting that goes with it are in `cloudfront/README.md`.
 
 To test without the load balancer, forward the gateway:
 
