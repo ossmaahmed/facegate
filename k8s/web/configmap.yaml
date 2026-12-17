@@ -11,6 +11,10 @@ data:
   # Safe here: the only way in is the Ingress, and Django's own CSRF check still
   # compares the browser's Origin against the Host it sees.
   ALLOWED_HOSTS: "*"
+  # The CloudFront name the kiosk is opened on. CloudFront replaces the Host header
+  # with the origin's own name (the ALB), so Django's comparison of the browser's
+  # Origin against Host never matches and every POST would come back 403.
+  CSRF_TRUSTED_ORIGINS: "https://d2anbglzao4owx.cloudfront.net"
   TIME_ZONE: Africa/Cairo
   FACE_SERVICE_URL: http://face-service:8001
   POSTGRES_HOST: postgres
