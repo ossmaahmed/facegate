@@ -503,14 +503,23 @@ class PunchModelTests(TestCase):
         self.assertEqual(status, "not_now")
         self.assertIn("already checked in", extra["message"])
 
-    def test_one_break_a_day(self):
+    def test_a_second_break_in_the_same_day_is_recorded(self):
+        # A day can hold more than one break: the second one is a punch like any other.
         self.record(AttendanceRecord.CHECK_IN, 8, 55)
         self.record(AttendanceRecord.BREAK_START, 13, 0)
         self.record(AttendanceRecord.BREAK_END, 13, 20)
-        record, status, extra = self.punch(AttendanceRecord.BREAK_START, 15, 0)
+        record, status, _ = self.punch(AttendanceRecord.BREAK_START, 15, 0)
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.BREAK_START)
+        self.assertEqual(len(services.punch_state(self.employee)["breaks"]), 2)
+
+    def test_starting_a_break_while_on_one_is_refused(self):
+        self.record(AttendanceRecord.CHECK_IN, 8, 55)
+        self.record(AttendanceRecord.BREAK_START, 13, 0)
+        record, status, extra = self.punch(AttendanceRecord.BREAK_START, 13, 10)
         self.assertIsNone(record)
         self.assertEqual(status, "not_now")
-        self.assertIn("already took your break", extra["message"])
+        self.assertIn("End it before you start another one", extra["message"])
 
     def test_ending_a_break_that_was_never_started_is_refused(self):
         self.record(AttendanceRecord.CHECK_IN, 8, 55)
@@ -529,7 +538,9 @@ class PunchModelTests(TestCase):
     def test_the_panel_moves_on_after_a_check_in(self):
         self.record(AttendanceRecord.CHECK_IN, 8, 55)
         panel = services.punch_panel(self.employee)
-        self.assertIn(panel["primary"]["kind"], (AttendanceRecord.BREAK_START, AttendanceRecord.CHECK_OUT))
+        # This punch carries no shift end of its own, so there is no end to wait for: the
+        # check-out is the one punch left, and the panel says so.
+        self.assertEqual(panel["primary"]["kind"], AttendanceRecord.CHECK_OUT)
         self.assertIn("Checked in at", panel["state_line"])
 
     def test_undo_takes_a_punch_back_inside_the_minute(self):
@@ -641,14 +652,16 @@ class ScanRuleTests(TestCase):
         self.assertIsNone(status)
         self.assertEqual(record.kind, AttendanceRecord.BREAK_END)
 
-    def test_a_break_already_taken_is_refused(self):
+    def test_a_second_break_is_recorded_too(self):
+        # A break does not use the day up: the second one is a punch like the first, and
+        # the two are added together for the day's break total.
         self.record(AttendanceRecord.CHECK_IN, 9, 0)
         self.record(AttendanceRecord.BREAK_START, 13, 5)
         self.record(AttendanceRecord.BREAK_END, 13, 20)
-        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 13, 40)):
+        with mock.patch("attendance.services.timezone.now", return_value=at(self.today, 15, 40)):
             record, status, _ = services.record_punch(self.employee.id, AttendanceRecord.BREAK_START, 0.9)
-        self.assertIsNone(record)
-        self.assertEqual(status, "not_now")
+        self.assertIsNone(status)
+        self.assertEqual(record.kind, AttendanceRecord.BREAK_START)
 
     def test_four_punches_make_the_day_the_person_asked_for(self):
         punches = [
@@ -3043,7 +3056,11 @@ class CalmPageTests(TestCase):
         self.assertNotIn("never ended", guide["say"])
         facts = {row["k"]: row["v"] for row in guide["facts"]}
         self.assertEqual(facts.get("Break"), "13:10 - 13:20")
-        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.CHECK_OUT)
+        # 14:15 is the middle of the shift, so nothing is promoted: Check out is offered
+        # beside the big button instead of being it.
+        self.assertIsNone(guide["primary"])
+        self.assertIn({"kind": AttendanceRecord.CHECK_OUT, "label": "Check out"},
+                      guide["secondary"])
 
     def test_a_day_that_ends_on_a_break_start_says_the_break_was_never_ended(self):
         # The one shape with no end: the last punch is the break start and nothing follows.
@@ -3096,17 +3113,18 @@ class CalmPageTests(TestCase):
         day_facts = services._day_facts(recs, at(self.today, 13, 30), live=True)
         self.assertEqual(day_facts["net_seconds"], int(4.5 * 3600) - 300)
 
-    def test_a_used_break_closes_the_window_on_the_card(self):
-        # One break a day: the window stays on the card, so the card has to say that the
-        # break is spent and why the big button is Check out inside that window.
+    def test_a_used_break_leaves_the_window_open_for_another(self):
+        # A day can hold more than one break, so the window is never spent: inside it the
+        # card offers another break and says what the day has cost so far.
         self.punch(AttendanceRecord.CHECK_IN, 9, 0)
         self.punch(AttendanceRecord.BREAK_START, 9, 30)
         self.punch(AttendanceRecord.BREAK_END, 9, 45)
         freeze_clock(self, at(self.today, 13, 10))
         guide = services.day_guide(self.employee)
-        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.CHECK_OUT)
-        self.assertEqual(guide["say"],
-                         "Break used 09:30 - 09:45, so the 13:00 - 14:00 window is closed.")
+        self.assertEqual(guide["primary"]["kind"], AttendanceRecord.BREAK_START)
+        self.assertEqual(
+            guide["say"],
+            "Break taken so far: 15 min. The 13:00 - 14:00 window is open if you need another.")
 
     def test_a_used_break_says_nothing_outside_the_window(self):
         self.punch(AttendanceRecord.CHECK_IN, 9, 0)
@@ -3152,6 +3170,78 @@ class CalmPageTests(TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["reason"], "no_scan")
         self.assertEqual(response.json()["message"], "Look at the camera to confirm it is you.")
+
+    def test_a_rest_day_hides_the_buttons_and_says_there_is_nothing_to_punch(self):
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5,
+                     working_day=False)
+        freeze_clock(self, at(self.today, 9, 0))
+        guide = services.day_guide(self.employee)
+        self.assertIsNone(guide["primary"])
+        self.assertEqual(guide["secondary"], [])
+        self.assertEqual(guide["big"]["label"], "Rest day")
+        self.assertEqual(guide["say"], "There is nothing to punch today.")
+        page = self.client.get("/me")
+        self.assertNotContains(page, 'data-kind="check_in"')
+        self.assertNotContains(page, 'data-kind="break_start"')
+
+    def test_the_kiosk_panel_offers_nothing_on_a_rest_day(self):
+        set_schedule(self.today.weekday(), "09:00", "17:00", "13:00", "14:00", grace=5,
+                     working_day=False)
+        panel = services.punch_panel(self.employee)
+        self.assertIsNone(panel["primary"])
+        self.assertEqual(panel["secondary"], [])
+        self.assertEqual(panel["note"], "Today is a rest day, so there is nothing to punch.")
+
+    def test_two_breaks_are_recorded_separately_and_added_up(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 10, 0)
+        self.punch(AttendanceRecord.BREAK_END, 10, 20)
+        self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        self.punch(AttendanceRecord.BREAK_END, 13, 40)
+        freeze_clock(self, at(self.today, 15, 0))
+        state = services.punch_state(self.employee)
+        self.assertEqual(len(state["breaks"]), 2)
+        self.assertEqual(state["break_minutes"], 50)
+        guide = services.day_guide(self.employee)
+        facts = {row["k"]: row["v"] for row in guide["facts"]}
+        self.assertEqual(facts.get("Break"), "10:00 - 10:20, 13:10 - 13:40")
+        self.assertEqual(facts.get("Break total"), "50 min")
+        # The hours come off the sum: 09:00 to 15:00 is six hours, less fifty minutes.
+        recs = services.day_records(self.employee)
+        day_facts = services._day_facts(recs, at(self.today, 15, 0), live=True)
+        self.assertEqual(day_facts["net_seconds"], 6 * 3600 - 50 * 60)
+
+    def test_a_break_under_the_minimum_beside_a_counted_one_keeps_its_time_in_the_hours(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        self.punch(AttendanceRecord.BREAK_START, 10, 0)
+        self.punch(AttendanceRecord.BREAK_END, 10, 3)
+        self.punch(AttendanceRecord.BREAK_START, 13, 10)
+        self.punch(AttendanceRecord.BREAK_END, 13, 30)
+        freeze_clock(self, at(self.today, 15, 0))
+        state = services.punch_state(self.employee)
+        self.assertEqual(state["break_minutes"], 20)
+        recs = services.day_records(self.employee)
+        day_facts = services._day_facts(recs, at(self.today, 15, 0), live=True)
+        self.assertEqual(day_facts["net_seconds"], 6 * 3600 - 20 * 60)
+
+    def test_check_out_is_not_the_big_button_in_the_middle_of_the_shift(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        freeze_clock(self, at(self.today, 11, 0))
+        guide = services.day_guide(self.employee)
+        self.assertIsNone(guide["primary"])
+        self.assertIn({"kind": AttendanceRecord.CHECK_OUT, "label": "Check out"},
+                      guide["secondary"])
+        # The page still carries the button, just not as the big one.
+        page = self.client.get("/me")
+        self.assertContains(page, 'data-kind="check_out"')
+
+    def test_check_out_becomes_the_big_button_when_the_shift_is_ending(self):
+        self.punch(AttendanceRecord.CHECK_IN, 9, 0)
+        freeze_clock(self, at(self.today, 16, 45))
+        self.assertIsNone(services.day_guide(self.employee)["primary"])
+        freeze_clock(self, at(self.today, 16, 51))
+        self.assertEqual(services.day_guide(self.employee)["primary"]["kind"],
+                         AttendanceRecord.CHECK_OUT)
 
 
 class OwnerEarlyLeaveCardTests(TestCase):
@@ -3407,10 +3497,15 @@ class BreakWindowPrimaryTests(TestCase):
         self.assertEqual(guide["primary"]["label"], "Start break")
         self.assertEqual(guide["reminder"]["text"], "Your break window is open")
 
-    def test_the_button_goes_back_to_check_out_when_the_window_closes(self):
+    def test_the_big_button_goes_away_when_the_window_closes(self):
+        # 05:40 is still an hour and twenty minutes from the end of a 00:00 - 07:00 shift,
+        # so no punch is due: nothing is promoted, and Check out sits beside the big button.
         self.start_day()
         self.assertEqual(self.guide_at(5, 32)["primary"]["kind"], AttendanceRecord.BREAK_START)
-        self.assertEqual(self.guide_at(5, 40)["primary"]["kind"], AttendanceRecord.CHECK_OUT)
+        guide = self.guide_at(5, 40)
+        self.assertIsNone(guide["primary"])
+        self.assertIn({"kind": AttendanceRecord.CHECK_OUT, "label": "Check out"},
+                      guide["secondary"])
 
     def test_a_taken_break_leaves_end_break_as_the_big_button(self):
         self.start_day()

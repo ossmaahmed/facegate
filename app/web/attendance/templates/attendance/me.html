@@ -28,6 +28,10 @@
             <span id="calm-primary-label">{{ guide.primary.label|default:"" }}</span>
           </button>
 
+          <div class="calm-secondary" id="calm-secondary"{% if not guide.secondary %} hidden{% endif %}>
+            {% for action in guide.secondary %}<button class="btn btn-2" type="button" data-kind="{{ action.kind }}">{{ action.label }}</button>{% endfor %}
+          </div>
+
           <p class="hint" id="calm-msg" role="status"></p>
 
           <div class="calm-links">

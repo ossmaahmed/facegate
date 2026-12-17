@@ -1383,6 +1383,9 @@ tr.is-searched td:first-child { box-shadow: inset 3px 0 0 var(--brand); }
 #calm-msg[data-tone="warn"] { color: var(--warn-ink); }
 .calm-primary { width: 100%; height: 58px; font-size: 16px; border-radius: 14px; gap: 9px; }
 .calm-primary svg { width: 18px; height: 18px; }
+/* The punches beside the big one: the same buttons, never the big one. */
+.calm-secondary { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; margin-top: 10px; }
+.calm-secondary .btn { height: 44px; padding: 0 18px; border-radius: 999px; font-size: 14px; }
 .calm-links { margin-top: 16px; display: flex; gap: 20px; justify-content: center; font-size: 13px; }
 .calm-links a { color: var(--ink-3); }
 .calm-links a:hover { color: var(--ink); }

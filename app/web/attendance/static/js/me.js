@@ -85,6 +85,20 @@ window.FaceGateMe = (function () {
       if (icon && next.primary) icon.innerHTML = ICONS[next.primary.kind] || ICONS.check_in;
     }
 
+    const secondary = byId('calm-secondary');
+    if (secondary) {
+      secondary.innerHTML = '';
+      (next.secondary || []).forEach((action) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-2';
+        btn.dataset.kind = action.kind;
+        btn.textContent = action.label;
+        secondary.appendChild(btn);
+      });
+      secondary.hidden = !(next.secondary || []).length;
+    }
+
     const facts = byId('calm-facts');
     if (facts) {
       facts.innerHTML = '';
@@ -330,6 +344,7 @@ window.FaceGateMe = (function () {
     busy = true;
     const primary = byId('calm-primary');
     if (primary) primary.disabled = true;
+    setSecondaryDisabled(true);
     try {
       const res = await postJSON('/api/punch', { token: token || undefined, kind: kind, confirm: !!confirm });
       const data = (res && res.data) || {};
@@ -349,6 +364,7 @@ window.FaceGateMe = (function () {
     } finally {
       busy = false;
       if (primary) primary.disabled = false;
+      setSecondaryDisabled(false);
     }
   }
 
@@ -549,18 +565,32 @@ window.FaceGateMe = (function () {
     document.title = (bits[guide.state] || 'My attendance') + ' - FaceGate';
   }
 
+  function setSecondaryDisabled(value) {
+    const secondary = byId('calm-secondary');
+    if (!secondary) return;
+    Array.from(secondary.querySelectorAll('button')).forEach((el) => { el.disabled = value; });
+  }
+
+  async function startPunch(kind) {
+    if (!kind || busy) return;
+    wantedKind = kind;
+    if (!scanner) {
+      const ok = await openCamera();
+      if (!ok) return;
+    }
+    scanner.scan();
+  }
+
   function wire() {
     const primary = byId('calm-primary');
     if (primary) {
-      primary.addEventListener('click', async () => {
-        const kind = primary.dataset.kind;
-        if (!kind) return;
-        wantedKind = kind;
-        if (!scanner) {
-          const ok = await openCamera();
-          if (!ok) return;
-        }
-        scanner.scan();
+      primary.addEventListener('click', () => startPunch(primary.dataset.kind));
+    }
+    const secondary = byId('calm-secondary');
+    if (secondary) {
+      secondary.addEventListener('click', (event) => {
+        const btn = event.target.closest('button[data-kind]');
+        if (btn) startPunch(btn.dataset.kind);
       });
     }
     const stop = byId('calm-camera-stop');

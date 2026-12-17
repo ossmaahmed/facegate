@@ -448,20 +448,26 @@ def punch_state(employee, day=None):
     last = recs[-1] if recs else None
     check_in = by_kind.get(AttendanceRecord.CHECK_IN)
     check_out = by_kind.get(AttendanceRecord.CHECK_OUT)
-    break_start, break_end = _break_range(recs)
-    # A break under the minimum is not the day's break: it does not use it up, and its
-    # time counts as work. An open break counts while it runs.
-    break_minutes = (None if break_start is None or break_end is None else
-                     _minutes_between(break_start.recorded_at, break_end.recorded_at))
-    break_counts = bool(break_start is not None
-                        and (break_minutes is None or break_minutes >= MIN_BREAK_MINUTES))
+    breaks = _break_ranges(recs)
+    # A break under the minimum is not a break: it does not count, and its time counts as
+    # work. A day can hold more than one break, and the ones that count are added up.
+    lengths = [_break_length(start, end) for start, end in breaks]
+    counted = [length for length in lengths if length is None or length >= MIN_BREAK_MINUTES]
+    break_counts = bool(counted)
+    break_minutes = None
+    if counted and not any(length is None for length in counted):
+        break_minutes = sum(counted)
+    # The break still running, if any: the last one, with nothing after it to close it.
+    open_break = breaks[-1][0] if breaks and breaks[-1][1] is None else None
     return {
         "records": recs,
         "count": len(recs),
         "check_in": check_in,
-        # The break is read as a range, not as two loose rows: a later punch closes it.
-        "break_start": break_start,
-        "break_end": break_end,
+        # Each break is read as a range, not as two loose rows: a later punch closes it.
+        "breaks": breaks,
+        "break_start": breaks[0][0] if breaks else None,
+        "break_end": breaks[0][1] if breaks else None,
+        "open_break": open_break,
         "check_out": check_out,
         "on_break": bool(last is not None and last.kind == AttendanceRecord.BREAK_START),
         "checked_in": bool(check_in is not None and check_out is None),
@@ -495,12 +501,12 @@ def _punch_state_line(state, payload, local_now):
         return f"You checked out at {_fmt(state['check_out'].recorded_at)}. Your day is complete."
     if state["on_break"]:
         window = break_label(payload)
-        return (f"On break since {_fmt(state['break_start'].recorded_at)}. "
+        return (f"On break since {_fmt(state['open_break'].recorded_at)}. "
                 + (f"Your break window is {window}." if window else "Take your time."))
     if state["checked_in"]:
         line = f"Checked in at {_fmt(state['check_in'].recorded_at)}."
         if state["break_taken"]:
-            return line + " Your break is behind you."
+            return line + f" Break taken so far: {state['break_minutes']} min."
         window = break_label(payload)
         if window:
             return line + f" Your break window is {window}."
@@ -513,16 +519,40 @@ def _punch_state_line(state, payload, local_now):
 
 
 def _punch_primary(state, payload, local_now):
-    """The one action that fits the day right now, or None when there is nothing left."""
+    """The one action the day is actually waiting for, or None when nothing is due.
+
+    A big button is a claim about what to do next, so it is only ever the punch that is
+    due at that moment: the check-in before the day starts, the break inside the window,
+    and the check-out once the shift is ending. In the middle of a shift nothing is
+    promoted, and every punch that could apply stays on the page beside it.
+    """
     if state["done"]:
+        return None
+    if payload and payload.get("working_day") is False:
+        # A rest day records nothing, so the page does not offer a button that would fail.
         return None
     if state["on_break"]:
         return AttendanceRecord.BREAK_END
     if not state["checked_in"]:
         return AttendanceRecord.CHECK_IN
-    if not state["break_taken"] and in_break_window(local_now, payload):
+    if in_break_window(local_now, payload):
         return AttendanceRecord.BREAK_START
-    return AttendanceRecord.CHECK_OUT
+    if _checkout_due(payload, local_now):
+        return AttendanceRecord.CHECK_OUT
+    return None
+
+
+def _checkout_due(payload, local_now):
+    """Whether checking out is the punch the day is waiting for.
+
+    It is, in the last few minutes before the shift ends and for the rest of the evening:
+    that is when leaving is the thing on the person's mind. A day with no shift end has
+    nothing to wait for, so the check-out stays the one button there.
+    """
+    if not payload or not payload.get("shift_end"):
+        return True
+    ends = _aware(local_now.date(), payload["shift_end"])
+    return local_now >= ends - dt.timedelta(minutes=SHIFT_END_REMINDER_MINUTES)
 
 
 def _punch_secondary(state, payload, primary):
@@ -532,10 +562,13 @@ def _punch_secondary(state, payload, primary):
     out of order: the server asks a question before recording those, so the person is never
     stopped by a missing button.
     """
+    if payload and payload.get("working_day") is False:
+        # Nothing is offered on a rest day: the server records nothing either.
+        return []
     kinds = []
     if not state["checked_in"] and not state["done"]:
         kinds.append(AttendanceRecord.CHECK_IN)
-    if not state["done"] and not state["break_taken"] and not state["on_break"]:
+    if not state["done"] and not state["on_break"]:
         kinds.append(AttendanceRecord.BREAK_START)
     if state["on_break"]:
         kinds.append(AttendanceRecord.BREAK_END)
@@ -551,6 +584,11 @@ def _punch_secondary(state, payload, primary):
 def _punch_note(state, payload, primary):
     """The line under the buttons that explains why one of them is the big one."""
     if primary is None:
+        if payload and payload.get("working_day") is False:
+            return "Today is a rest day, so there is nothing to punch."
+        if not state["done"]:
+            return ("Nothing is due right now. Check out is there when your shift ends, and "
+                    "the rest are beside it. Nothing is saved until you tap.")
         return "Nothing more to record today. Every punch is on this page."
     if primary == AttendanceRecord.CHECK_IN:
         return ("Check in is highlighted because your day has not started. The other "
@@ -644,13 +682,13 @@ def punch_guard(kind, state, payload, local_now):
             "cancel": "Check in first",
             "footnote": "Nothing changes until you pick one.",
         }
-    if kind == AttendanceRecord.BREAK_END and state["break_start"] is not None:
-        minutes = max(0, _minutes_between(state["break_start"].recorded_at, timezone.now()))
+    if kind == AttendanceRecord.BREAK_END and state["open_break"] is not None:
+        minutes = max(0, _minutes_between(state["open_break"].recorded_at, timezone.now()))
         if minutes < SHORT_BREAK_MINUTES:
             ago = "1 minute" if minutes == 1 else f"{minutes} minutes"
             return {
                 "title": "End the break now?",
-                "body": f"You started your break at {_fmt(state['break_start'].recorded_at)}, {ago} ago.",
+                "body": f"You started your break at {_fmt(state['open_break'].recorded_at)}, {ago} ago.",
                 "chip": f"That records a {_duration(minutes * 60)} break.",
                 "confirm": "End it anyway",
                 "cancel": "Stay on break",
@@ -723,12 +761,9 @@ def _punch_now_conflict(kind, state):
     if kind == AttendanceRecord.CHECK_IN and state["check_in"] is not None:
         return (f"You are already checked in since {_fmt(state['check_in'].recorded_at)}. "
                 "Take your break or check out instead.")
-    if kind == AttendanceRecord.BREAK_START and state["break_taken"]:
-        start = state["break_start"]
-        end = state["break_end"]
-        when = (f"{_fmt(start.recorded_at)} - {_fmt(end.recorded_at)}" if end is not None
-                else f"from {_fmt(start.recorded_at)}")
-        return f"You already took your break today ({when}). One break a day."
+    if kind == AttendanceRecord.BREAK_START and state["on_break"]:
+        return (f"You are on a break since {_fmt(state['open_break'].recorded_at)}. "
+                "End it before you start another one.")
     if kind == AttendanceRecord.BREAK_END and not state["on_break"]:
         return "You are not on a break right now, so there is nothing to end."
     if kind == AttendanceRecord.CHECK_OUT and state["check_in"] is None:
@@ -934,18 +969,18 @@ def _close_stale_day(recs, day, now):
 
 
 def _worked(recs, now, live):
-    """Time on the premises: check-in to break start, break end to check-out.
+    """Time on the premises: every stretch between an arrival and a break or a check-out.
 
     A day with no break scan keeps the whole span, so a skipped break is never
     deducted from the hours. Neither is a break under the minimum: it is not a break.
     """
     total = 0.0
     started = None
-    break_start, break_end = _break_range(recs)
     ignored = set()
-    if (break_start is not None and break_end is not None
-            and _minutes_between(break_start.recorded_at, break_end.recorded_at) < MIN_BREAK_MINUTES):
-        ignored = {id(break_start), id(break_end)}
+    for start, end in _break_ranges(recs):
+        length = _break_length(start, end)
+        if length is not None and length < MIN_BREAK_MINUTES:
+            ignored.update({id(start), id(end)})
     for record in recs:
         if id(record) in ignored:
             continue
@@ -1002,45 +1037,56 @@ def _overtime(recs, now, live, shift_end=None):
     return total
 
 
-def _break_range(recs):
-    """(break_start, break_end) records for the day's one break.
+def _break_ranges(recs):
+    """Every break of the day, as (start, end) record pairs, in the order they happened.
 
     A break is never left open across a later punch: the next punch after the break start
-    closes it at its own time, so a day reads as the break it actually was. Only a day
-    whose last punch is the break start has no end, and that is the one case the card has
-    to say out loud.
+    closes it at its own time, so a day reads as the breaks it actually had. Only a day
+    whose last punch is the break start has a break with no end, and that is the one case
+    the card has to say out loud.
     """
+    breaks = []
     started = None
-    ended = None
-    following = None
     for record in recs:
         if started is None:
             if record.kind == AttendanceRecord.BREAK_START:
                 started = record
             continue
-        if ended is not None:
-            continue
-        if record.kind == AttendanceRecord.BREAK_END:
-            ended = record
-        elif following is None:
-            following = record
-    return started, (ended if ended is not None else following)
+        breaks.append((started, record))
+        started = None
+    if started is not None:
+        breaks.append((started, None))
+    return breaks
+
+
+def _break_length(start, end):
+    """How many minutes a break lasted, or None while it is still open."""
+    if end is None:
+        return None
+    return _minutes_between(start.recorded_at, end.recorded_at)
 
 
 def _day_facts(recs, now, live, shift_end=None):
     """The facts a day row shows, from its scans."""
     check_in = next((r for r in recs if r.kind == AttendanceRecord.CHECK_IN), None)
     check_out = next((r for r in reversed(recs) if r.kind == AttendanceRecord.CHECK_OUT), None)
-    break_start, break_end = _break_range(recs)
+    breaks = _break_ranges(recs)
+    break_start = breaks[0][0] if breaks else None
+    break_end = breaks[0][1] if breaks else None
     last = recs[-1] if recs else None
     worked, open_interval = _worked(recs, now, live)
     overtime = _overtime(recs, now, live, shift_end)
-    if break_start is not None and break_end is None:
-        break_text = f"{_fmt(break_start.recorded_at)} - now"
-    elif break_start is not None and break_end is not None:
-        break_text = f"{_fmt(break_start.recorded_at)} - {_fmt(break_end.recorded_at)}"
-    else:
-        break_text = None
+    break_text = None
+    if breaks:
+        # Every break, in order, so a day with two of them reads as two of them.
+        break_text = ", ".join(
+            f"{_fmt(start.recorded_at)} - " + (_fmt(end.recorded_at) if end is not None else "now")
+            for start, end in breaks
+        )
+        if len(breaks) > 1:
+            counted = [length for length in (_break_length(s, e) for s, e in breaks)
+                       if length is None or length >= MIN_BREAK_MINUTES]
+            break_text += f" ({sum(l for l in counted if l is not None)} min)"
     flags = []
     flag_minutes = 0
     for record in recs:
@@ -1050,15 +1096,18 @@ def _day_facts(recs, now, live, shift_end=None):
             flags.append("No check-out")
         elif record.flag == AttendanceRecord.FLAG_AUTO_CHECK_OUT:
             flags.append("Closed automatically")
-    if break_start is not None and break_end is not None and break_start.break_start and break_start.break_end:
+    for start, end in breaks:
+        if end is None or not start.break_start or not start.break_end:
+            continue
         window = (
-            dt.datetime.combine(dt.date(2000, 1, 1), break_start.break_end)
-            - dt.datetime.combine(dt.date(2000, 1, 1), break_start.break_start)
+            dt.datetime.combine(dt.date(2000, 1, 1), start.break_end)
+            - dt.datetime.combine(dt.date(2000, 1, 1), start.break_start)
         ).total_seconds()
-        over = int(((break_end.recorded_at - break_start.recorded_at).total_seconds() - window) // 60)
+        over = int(((end.recorded_at - start.recorded_at).total_seconds() - window) // 60)
         if over > 0:
-            flags.append(f"Break ran {over} min past the window")
-            flag_minutes = over
+            flag_minutes += over
+    if flag_minutes:
+        flags.append(f"Break ran {flag_minutes} min past the window")
     # A day that ran past its shift end with nobody checked out is flagged whether or not
     # the owner let the app close it for them.
     day_end = _shift_end_of(recs, shift_end)
@@ -1757,7 +1806,7 @@ def _checkout_reminder(detail, payload):
 def _next_step(detail, payload):
     """What the person's next punch is likely to be, said plainly."""
     if not payload["working_day"]:
-        return "Today is a rest day. A punch still records if you work it."
+        return "Today is a rest day. There is nothing to punch."
     if detail["records"] == 0:
         return "Your next punch is your check-in."
     if detail["on_break"]:
@@ -1875,7 +1924,7 @@ def day_guide(employee, day=None):
     # The break countdown runs from the tap, never from the clock.
     if state["on_break"]:
         length = break_minutes(hours)
-        started = timezone.localtime(state["break_start"].recorded_at)
+        started = timezone.localtime(state["open_break"].recorded_at)
         ends = started + dt.timedelta(minutes=length)
         left = int((ends - now).total_seconds())
         countdown = {
@@ -1943,6 +1992,9 @@ def day_guide(employee, day=None):
     # one primary on the page.
     if reminder and reminder.get("action"):
         primary = reminder["action"]["kind"]
+    # Everything that could apply is still on the page beside the big one, so a punch that
+    # is not due yet is never a button the person cannot find.
+    secondary = _punch_secondary(state, hours, primary)
 
     if state["done"]:
         if state["check_out"].source == AttendanceRecord.SOURCE_AUTO:
@@ -1981,24 +2033,35 @@ def day_guide(employee, day=None):
         # says so in the same words the server would refuse him with. The window chip stays
         # on screen, so without this line the page advertises a break he cannot take.
         say = ""
-        if (state["break_start"] is not None and not state["break_counts"]
-                and state["break_minutes"] is not None):
-            # Too short to be the day's break: it does not use it up and the time counts
-            # as work, so the card says what happened instead of dropping it.
-            say = (f"Your break at {_fmt(state['break_start'].recorded_at)} lasted "
-                   f"{state['break_minutes']} minutes, under the {MIN_BREAK_MINUTES}-minute "
+        short = [(start, end) for start, end in state["breaks"]
+                 if end is not None and _break_length(start, end) < MIN_BREAK_MINUTES]
+        if short:
+            # Too short to be a break: it does not count and the time counts as work, so
+            # the card says what happened instead of dropping it.
+            start, end = short[-1]
+            say = (f"Your break at {_fmt(start.recorded_at)} lasted "
+                   f"{_break_length(start, end)} minutes, under the {MIN_BREAK_MINUTES}-minute "
                    "minimum, so it does not count.")
-        elif state["break_taken"] and state["break_end"] is None:
+        elif state["open_break"] is not None:
             # Started and never ended: the hours count in full because there is no length
             # to take off, so the card has to say why instead of staying silent.
-            say = (f"Your break started at {_fmt(state['break_start'].recorded_at)} and was "
+            say = (f"Your break started at {_fmt(state['open_break'].recorded_at)} and was "
                    "never ended, so it is not counted in your hours.")
         elif state["break_taken"] and in_break_window(now, hours):
-            taken = f"{_fmt(state['break_start'].recorded_at)} - {_fmt(state['break_end'].recorded_at)}"
-            say = f"Break used {taken}, so the {break_label(hours)} window is closed."
+            # A break does not close the window: a second one is allowed, and the card says
+            # what the day has cost so far instead of claiming the break is spent.
+            say = (f"Break taken so far: {state['break_minutes']} min. The "
+                   f"{break_label(hours)} window is open if you need another.")
     else:
         start_clock = hours.get("shift_start")
-        if not start_clock:
+        line = ""
+        say = "You have not checked in yet."
+        if hours.get("working_day") is False:
+            # A rest day records nothing, so the card says that and offers no button.
+            label = "Rest day"
+            line = "Today is a rest day"
+            say = "There is nothing to punch today."
+        elif not start_clock:
             label = "Not checked in yet"
         elif now.time() >= start_clock:
             # The start has passed, so the sentence moves to the past with it.
@@ -2006,8 +2069,6 @@ def day_guide(employee, day=None):
         else:
             label = f"Your shift starts at {_fmt_time(start_clock)}"
         big = {"value": now.strftime("%H:%M"), "label": label}
-        line = ""
-        say = "You have not checked in yet."
 
     links = []
     if recs:
@@ -2026,11 +2087,16 @@ def day_guide(employee, day=None):
     if state["break_start"] and state["break_counts"]:
         # A break that was started and never ended still happened. The end reads "not
         # ended" rather than a time: there is no end on the record, and a time would read
-        # as a break that is still running.
-        break_end_text = (_fmt(state["break_end"].recorded_at) if state["break_end"] is not None
-                          else "not ended")
-        facts_row.append({"k": "Break",
-                          "v": f"{_fmt(state['break_start'].recorded_at)} - {break_end_text}"})
+        # as a break that is still running. Every break that counts is listed, in order.
+        counted_breaks = [(start, end) for start, end in state["breaks"]
+                          if _break_length(start, end) is None
+                          or _break_length(start, end) >= MIN_BREAK_MINUTES]
+        facts_row.append({"k": "Break", "v": ", ".join(
+            f"{_fmt(start.recorded_at)} - "
+            + (_fmt(end.recorded_at) if end is not None else "not ended")
+            for start, end in counted_breaks)})
+        if len(counted_breaks) > 1 and state["break_minutes"] is not None:
+            facts_row.append({"k": "Break total", "v": f"{state['break_minutes']} min"})
     if state["check_out"]:
         facts_row.append({"k": "Out", "v": _fmt(state["check_out"].recorded_at)})
 
@@ -2050,6 +2116,7 @@ def day_guide(employee, day=None):
         "line": line,
         "say": say,
         "primary": ({"kind": primary, "label": PUNCH_LABELS[primary]} if primary else None),
+        "secondary": [{"kind": kind, "label": PUNCH_LABELS[kind]} for kind in secondary],
         "links": links,
         "facts": facts_row,
         "reminder": reminder,
