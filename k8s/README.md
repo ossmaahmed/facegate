@@ -19,6 +19,7 @@ are the ones EKS uses, and the ones the pipeline edits.
 | `gateway/` | nginx ConfigMap for cluster DNS, Service, Deployment |
 | `network-policies/` | Default deny, DNS egress, then one policy per service |
 | `ingress/` | One Ingress, class `alb`, everything to the gateway Service |
+| `grafana/` | The FaceGate dashboard, a ConfigMap labelled for Grafana's sidecar. It lives in the `monitoring` namespace |
 
 ## Prerequisites
 
@@ -52,12 +53,18 @@ kubectl apply -f k8s/face-service/
 kubectl apply -f k8s/gateway/
 kubectl apply -f k8s/network-policies/
 kubectl apply -f k8s/ingress/
+kubectl apply -f k8s/grafana/
 ```
 
 The order is what makes the dependencies work: the namespace has to exist first, the
 StorageClass before the claim that names it, Postgres before the two services that connect
 to it, and the Ingress last because it needs the gateway Service to exist. The network
 policies go on after the pods so the default deny and its exceptions are applied in one go.
+
+`grafana/` is last because it is not part of the app: it is a dashboard for the Grafana in the
+`monitoring` namespace, and that namespace has to exist first (`monitoring/README.md`). Under
+Argo CD the same order matters once: if the sync runs before the chart is installed, the
+ConfigMap has nowhere to go and the Application reports an error until it does.
 
 Then watch, and give the face service a few minutes: it loads the InsightFace model before
 `/health` answers 200.

@@ -83,8 +83,8 @@ kubectl -n monitoring port-forward svc/monitoring-grafana 3000:80
 ```
 
 Then http://localhost:3000, `admin` and the password from the Secret. The dashboards are under
-General. Port-forward is not reachable from the internet, which is what you want while the
-login is one password.
+General, and `FaceGate - Overview` is the one this repository owns. Port-forward is not
+reachable from the internet, which is what you want while the login is one password.
 
 ## Verify it worked
 
@@ -108,7 +108,13 @@ Open http://localhost:9090/targets. The targets under `serviceMonitor/monitoring
 the query box `face_verify_total` returns two series, one per result label, once somebody has
 used the kiosk.
 
-The three queries worth a dashboard:
+The FaceGate dashboard is committed with the app, in
+`k8s/grafana/facegate-dashboard.yaml`, and Argo CD applies it. It carries the
+`grafana_dashboard: "1"` label, so the sidecar that runs next to Grafana picks it up from
+the `monitoring` namespace and reloads without a restart. Nothing to click in the UI, and it
+survives a rebuild of the cluster.
+
+The three queries it draws:
 
 ```promql
 # verifies per second, split by match and no_match
