@@ -2,7 +2,7 @@ FROM python:3.11-slim
 
 RUN apt-get update \
     && apt-get install --only-upgrade --no-install-recommends -y \
-        libc6 libc-bin libssl3t64 openssl openssl-provider-legacy libzstd1 \
+        libc6 libc-bin libssl3t64 openssl openssl-provider-legacy libzstd1 login passwd \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONUNBUFFERED=1 \

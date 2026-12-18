@@ -6,7 +6,7 @@ FROM python:3.11
 
 RUN apt-get update \
     && apt-get install --only-upgrade --no-install-recommends -y \
-        libc-bin libc-dev-bin libc6 libc6-dev libunbound8 linux-libc-dev \
+        libc-bin libc-dev-bin libc6 libc6-dev libunbound8 linux-libc-dev login passwd \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PYTHONUNBUFFERED=1 \
