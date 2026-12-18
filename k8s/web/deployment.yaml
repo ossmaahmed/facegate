@@ -29,7 +29,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: 908124814208.dkr.ecr.us-east-1.amazonaws.com/app:web-45
+          image: 908124814208.dkr.ecr.us-east-1.amazonaws.com/app:web-66
           ports:
             - containerPort: 8000
           envFrom:
